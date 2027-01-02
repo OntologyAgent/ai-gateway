@@ -31,8 +31,11 @@ from server.core.db import (
 from server.core.key_status import KEY_STATUSES
 from server.usage.key_query import (
     KeyListError,
+    attach_key_status,
     key_type_of,
+    missing_identity_model,
     query_keys,
+    status_optional_select,
 )
 from server.usage.team_query import (
     TeamQueryError,
@@ -64,28 +67,28 @@ STATUS_TEXT = {
     "active": "启用中",
     "revoked": "已吊销",
     "blocked": "已封禁",
-    "expired": "已过期",
     "expiry_invalid": "到期时间无效",
-    "subject_disabled": "主体已停用",
-    "org_disabled": "组织已停用",
-    "subject_missing": "主体缺失",
-    "org_missing": "组织缺失",
-    "key_owner_missing": "缺少归属",
+    "expired": "已过期",
     "service_account_invalid": "服务账号归属异常",
-    "user_missing": "用户缺失",
-    "user_disabled": "用户已停用",
+    "key_owner_missing": "缺少归属",
     "team_missing": "团队缺失",
-    "team_disabled": "团队已停用",
     "project_missing": "项目缺失",
-    "project_disabled": "项目已停用",
     "project_team_mismatch": "项目与团队不一致",
     "agent_missing": "Agent 缺失",
-    "agent_disabled": "Agent 已停用或已隔离",
     "organization_team_mismatch": "组织与团队不一致",
+    "org_missing": "组织缺失",
+    "organization_kind_invalid": "组织类型不受支持",
+    "tenant_mismatch": "租户不一致",
+    "user_missing": "用户缺失",
+    "user_disabled": "用户已停用",
     "org_member_missing": "非组织成员",
     "org_member_disabled": "组织成员关系已停用",
     "team_member_missing": "非团队成员",
     "team_member_disabled": "团队成员关系已停用",
+    "team_disabled": "团队已停用",
+    "project_disabled": "项目已停用",
+    "agent_disabled": "Agent 已停用或已隔离",
+    "org_disabled": "组织已停用",
 }
 
 
@@ -397,22 +400,36 @@ def _models_list(raw) -> list[str]:
     return [item.strip() for item in str(raw).split(",") if item.strip()]
 
 
-_USER_LIST_TABLES = {
-    "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
-    "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
-    "team_memberships": ("team_id", "user_id", "role", "enabled"),
-    "virtual_keys": ("user_id", "enabled"),
-}
+def _status_active_counts(main, conn, column: str) -> dict[str, tuple[int, int]]:
+    """按归属列（user_id / agent_id）统计密钥总数与启用中数（status == "active"，#250 统一口径）。"""
+    status_maps = main._load_key_status_maps(conn)
+    if status_maps is None:
+        return {}
+    optional = status_optional_select(main, conn)
+    now_unix = int(datetime.now(timezone.utc).timestamp())
+    counts: dict[str, tuple[int, int]] = {}
+    for row in conn.execute(
+        "SELECT k.id, k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
+        f"k.is_service_account, k.tenant_id AS _tenant_id{optional} FROM virtual_keys k "
+        f"WHERE k.{column} IS NOT NULL"
+    ).fetchall():
+        key_row = dict(row)
+        attach_key_status(main, key_row, status_maps, now_unix)
+        owner = str(key_row[column])
+        total, active_total = counts.get(owner, (0, 0))
+        total += 1
+        if key_row["status"] == "active":
+            active_total += 1
+        counts[owner] = (total, active_total)
+    return counts
 
 
-def _user_list_schema_missing(main, conn) -> list[str]:
-    """用户目录工具所需的表/列；缺表缺列返回缺失清单（生成迁移提示）。"""
-    missing: list[str] = []
-    for table, columns in _USER_LIST_TABLES.items():
-        present = set(main._optional_columns(conn, table, columns))
-        if not set(columns).issubset(present):
-            missing.append(table)
-    return missing
+def _identity_model_missing_text(missing: list[str]) -> str:
+    return (
+        "身份库缺少新身份模型表/列（缺："
+        + "、".join(missing)
+        + "），请运行迁移 admin migrate --keys <path> 补齐"
+    )
 
 
 def tool_list_users(args: dict) -> dict:
@@ -433,14 +450,9 @@ def tool_list_users(args: dict) -> dict:
     try:
         conn = _ro(path)
         try:
-            missing = _user_list_schema_missing(main, conn)
+            missing = missing_identity_model(main, conn)
             if missing:
-                return {
-                    "ok": False,
-                    "error": "身份库缺少新身份模型表/列（缺："
-                    + "、".join(missing)
-                    + "），请运行迁移 admin migrate --keys <path> 补齐",
-                }
+                return {"ok": False, "error": _identity_model_missing_text(missing)}
             raw_users = [
                 dict(row)
                 for row in conn.execute(
@@ -461,12 +473,7 @@ def tool_list_users(args: dict) -> dict:
                 team_members.setdefault(row["user_id"], []).append(
                     {"team_id": row["team_id"], "role": row["role"], "enabled": bool(row["enabled"])}
                 )
-            key_counts: dict[str, tuple[int, int]] = {}
-            for row in conn.execute(
-                "SELECT user_id, COUNT(*) AS n, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS m"
-                " FROM virtual_keys WHERE user_id IS NOT NULL GROUP BY user_id"
-            ).fetchall():
-                key_counts[row["user_id"]] = (int(row["n"] or 0), int(row["m"] or 0))
+            key_counts = _status_active_counts(main, conn, "user_id")
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -574,7 +581,10 @@ def tool_team_detail(args: dict, ctx: dict | None = None) -> dict:
         "team": detail["team"],
         "members": detail["members"],
         "projects": detail["projects"],
-        "keys": detail["keys"],
+        "keys": [
+            {**key, "status_text": STATUS_TEXT.get(key.get("status"), key.get("status"))}
+            for key in detail["keys"]
+        ],
         "member_count": len(detail["members"]),
         "project_count": len(detail["projects"]),
         "key_count": len(detail["keys"]),
@@ -647,17 +657,14 @@ def tool_list_agents(args: dict) -> dict:
     try:
         conn = _ro(path)
         try:
+            missing = missing_identity_model(main, conn)
+            if missing:
+                return {"ok": False, "error": _identity_model_missing_text(missing)}
             rows = [
                 dict(row)
                 for row in conn.execute("SELECT id, tenant_id, name, enabled, kill_switch FROM agents ORDER BY id").fetchall()
             ]
-            key_counts = {
-                row["agent_id"]: (int(row["n"] or 0), int(row["m"] or 0))
-                for row in conn.execute(
-                    "SELECT agent_id, COUNT(*) AS n, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS m"
-                    " FROM virtual_keys WHERE agent_id IS NOT NULL GROUP BY agent_id"
-                ).fetchall()
-            }
+            key_counts = _status_active_counts(main, conn, "agent_id")
         finally:
             conn.close()
     except sqlite3.Error as exc:

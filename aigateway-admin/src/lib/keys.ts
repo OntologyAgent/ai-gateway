@@ -5,28 +5,28 @@ export type KeyStatus =
   | "active"
   | "revoked"
   | "blocked"
-  | "expired"
   | "expiry_invalid"
-  | "subject_disabled"
-  | "org_disabled"
-  | "subject_missing"
-  | "org_missing"
-  | "key_owner_missing"
+  | "expired"
   | "service_account_invalid"
-  | "user_missing"
-  | "user_disabled"
+  | "key_owner_missing"
   | "team_missing"
-  | "team_disabled"
   | "project_missing"
-  | "project_disabled"
   | "project_team_mismatch"
   | "agent_missing"
-  | "agent_disabled"
   | "organization_team_mismatch"
+  | "org_missing"
+  | "organization_kind_invalid"
+  | "tenant_mismatch"
+  | "user_missing"
+  | "user_disabled"
   | "org_member_missing"
   | "org_member_disabled"
   | "team_member_missing"
-  | "team_member_disabled";
+  | "team_member_disabled"
+  | "team_disabled"
+  | "project_disabled"
+  | "agent_disabled"
+  | "org_disabled";
 
 export type VirtualKey = {
   id: string;
@@ -107,61 +107,62 @@ export const orgKindLabel: Record<string, string> = {
   external: "外部",
 };
 
+/** 状态文案（#250）：25 个状态与后端 server/chat/tools.py 的 STATUS_TEXT 同一映射。 */
 export const keyStatusLabel: Record<string, string> = {
   active: "启用中",
   revoked: "已吊销",
   blocked: "已封禁",
-  expired: "已过期",
   expiry_invalid: "到期时间无效",
-  subject_disabled: "主体已停用",
-  org_disabled: "组织已停用",
-  subject_missing: "主体缺失",
-  org_missing: "组织缺失",
-  key_owner_missing: "缺少归属",
+  expired: "已过期",
   service_account_invalid: "服务账号归属异常",
-  user_missing: "用户缺失",
-  user_disabled: "用户已停用",
+  key_owner_missing: "缺少归属",
   team_missing: "团队缺失",
-  team_disabled: "团队已停用",
   project_missing: "项目缺失",
-  project_disabled: "项目已停用",
   project_team_mismatch: "项目与团队不一致",
   agent_missing: "Agent 缺失",
-  agent_disabled: "Agent 已停用或已隔离",
   organization_team_mismatch: "组织与团队不一致",
+  org_missing: "组织缺失",
+  organization_kind_invalid: "组织类型不受支持",
+  tenant_mismatch: "租户不一致",
+  user_missing: "用户缺失",
+  user_disabled: "用户已停用",
   org_member_missing: "非组织成员",
   org_member_disabled: "组织成员关系已停用",
   team_member_missing: "非团队成员",
   team_member_disabled: "团队成员关系已停用",
+  team_disabled: "团队已停用",
+  project_disabled: "项目已停用",
+  agent_disabled: "Agent 已停用或已隔离",
+  org_disabled: "组织已停用",
 };
 
-/** 启用中是绿的；封禁是红的（#250 映射）；吊销、过期、上级停用、缺失都是灰的（现在不通）；只有到期时间读不出来是黄的（库里的值坏了，要人去看）。 */
+/** 启用中是绿的；已封禁是红的（可解封，与不可逆的已吊销区分）；吊销、过期、停用是灰的；到期无效、缺失与不一致是黄的。 */
 export const keyStatusTone: Record<string, "ok" | "pending" | "off" | "danger"> = {
   active: "ok",
   revoked: "off",
   blocked: "danger",
-  expired: "off",
   expiry_invalid: "pending",
-  subject_disabled: "off",
-  org_disabled: "off",
-  subject_missing: "pending",
-  org_missing: "pending",
-  key_owner_missing: "pending",
+  expired: "off",
   service_account_invalid: "pending",
-  user_missing: "pending",
-  user_disabled: "off",
+  key_owner_missing: "pending",
   team_missing: "pending",
-  team_disabled: "off",
   project_missing: "pending",
-  project_disabled: "off",
   project_team_mismatch: "pending",
   agent_missing: "pending",
-  agent_disabled: "off",
   organization_team_mismatch: "pending",
+  org_missing: "pending",
+  organization_kind_invalid: "pending",
+  tenant_mismatch: "pending",
+  user_missing: "pending",
+  user_disabled: "off",
   org_member_missing: "pending",
   org_member_disabled: "off",
   team_member_missing: "pending",
   team_member_disabled: "off",
+  team_disabled: "off",
+  project_disabled: "off",
+  agent_disabled: "off",
+  org_disabled: "off",
 };
 
 export type KeyTypeFilter = "personal" | "team_member" | "team" | "service_account" | "agent";
@@ -174,6 +175,7 @@ export type KeyFilter = {
   agent?: string;
   service_account?: boolean;
   type?: KeyTypeFilter;
+  status?: KeyStatus;
 };
 
 export const keyTypeLabel: Record<string, string> = {
@@ -189,20 +191,20 @@ export function keyTypeText(type: string | null | undefined): string {
   return keyTypeLabel[type ?? ""] ?? type ?? "其它";
 }
 
-/** 密钥归属类型：服务账号优先；否则按 user+team / agent 判定，认不出返回 unknown。 */
+/** 密钥归属类型：服务账号优先；否则按 user+team / agent 判定，空串按已填（与网关 optional_text 一致），认不出返回 unknown。 */
 export function keyTypeOf(key: Pick<VirtualKey, "user_id" | "team_id" | "agent_id" | "is_service_account">): KeyTypeFilter | "unknown" {
   if (key.is_service_account) return "service_account";
-  if (key.agent_id) return "agent";
-  if (key.team_id && !key.user_id) return "team";
-  if (key.user_id && key.team_id && !key.agent_id) return "team_member";
-  if (key.user_id && !key.team_id && !key.agent_id) return "personal";
+  if (key.agent_id != null) return "agent";
+  if (key.team_id != null && key.user_id == null) return "team";
+  if (key.user_id != null && key.team_id != null && key.agent_id == null) return "team_member";
+  if (key.user_id != null && key.team_id == null && key.agent_id == null) return "personal";
   return "unknown";
 }
 
-/** 组装 /api/keys 查询串：空值跳过，布尔转 true/false。 */
+/** 组装 /api/keys 查询串：空值跳过，布尔转 true/false；status 单选，空值不带。 */
 export function keysQueryString(filter: KeyFilter): string {
   const params = new URLSearchParams();
-  for (const name of ["user", "team", "org", "project", "agent", "type"] as const) {
+  for (const name of ["user", "team", "org", "project", "agent", "type", "status"] as const) {
     const value = filter[name as keyof KeyFilter];
     if (typeof value === "string" && value) params.set(name, value);
   }
@@ -244,6 +246,8 @@ export function keyStatusHint(status: string): string {
   if (status === "blocked") return "已临时封禁，解封后恢复";
   if (status === "expired") return "已过到期时间";
   if (status === "expiry_invalid") return "到期时间写法无效，按失败关闭";
+  if (status === "tenant_mismatch") return "密钥租户与归属对象不一致，按失败关闭";
+  if (status === "organization_kind_invalid") return "有效组织类型不受支持（只认 internal / external）";
   return "当前不可用：" + keyStatusText(status);
 }
 

@@ -107,6 +107,7 @@ import "../tests/frontend/keyExpiryEdit210.test.mjs";
 import "../tests/frontend/keyRotation.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
+import "../tests/frontend/batchKeyRevoke251.test.mjs";
 import "../tests/frontend/keyBlock270.test.mjs";
 import "../tests/frontend/projectMaintenance143.test.mjs";
 import "../tests/frontend/keyBudget145.test.mjs";
@@ -124,6 +125,7 @@ import "../tests/frontend/orgDelete481.test.mjs";
 import "../tests/frontend/teamMemberBudget485.test.mjs";
 import "../tests/frontend/identityChain281.test.mjs";
 import "../tests/frontend/userTeamAttribution521.test.mjs";
+import "../tests/frontend/keyStatus250.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

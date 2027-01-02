@@ -1087,7 +1087,8 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertEqual(shared["enabled_key_count"], 3)
         self.assertEqual(by_id["u-a-only"]["org_ids"], ["org-a"])
         self.assertEqual(by_id["u-a-only"]["key_count"], 1)
-        self.assertEqual(by_id["u-a-only"]["enabled_key_count"], 1)
+        # #250：k-a-other 缺团队成员关系（team_member_missing），不再计入启用中
+        self.assertEqual(by_id["u-a-only"]["enabled_key_count"], 0)
 
         detail = await self.client.get("/api/users/u-shared")
         self.assertEqual(detail.status_code, 200, detail.text)
@@ -1103,8 +1104,9 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertEqual(body["user"]["enabled_key_count"], 3)
         self.assertEqual(
             set(body["keys"][0]),
-            {"id", "subject_id", "enabled", "organization_id", "team_id", "project_id", "agent_id", "is_service_account"},
-            "密钥字段形状不变",
+            {"id", "subject_id", "enabled", "organization_id", "team_id", "project_id", "agent_id",
+             "is_service_account", "status"},
+            "#250：内嵌 keys 只新增只读 status，其余字段形状不变",
         )
         self.assertNotIn("org-b", detail.text)
         self.assertNotIn("tm-b", detail.text)
@@ -1583,7 +1585,8 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertEqual(shared_row["org_ids"], ["org-a"], "用户列表组织标识只留可见绑定组织")
         self.assertEqual(shared_row["team_ids"], ["tm-a"], "用户列表团队标识只留可见组织团队")
         self.assertEqual(shared_row["key_count"], 6, "可见密钥计数含跨归属标识的可见密钥，脱敏不改计数")
-        self.assertEqual(shared_row["enabled_key_count"], 5)
+        # #250：6 把中仅 k-a1/k-a-personal/k-a-teamonly 为 active（跨归属两把分别组织团队不一致/项目团队不一致）
+        self.assertEqual(shared_row["enabled_key_count"], 3)
         for needle in ("org-b", "tm-b", "tm-b2", "p-b", "p-b2", "团队 B", "外部组织"):
             self.assertNotIn(needle, listing.text, "用户列表不出现可见范围外组织/团队标识：" + needle)
 
@@ -1610,7 +1613,7 @@ class OrgAdminScope482Tests(PortalTestBase):
             "用户详情可见密钥集合与脱敏前一致（可见性不变）",
         )
         self.assertEqual(body["user"]["key_count"], 6, "用户详情密钥计数不变")
-        self.assertEqual(body["user"]["enabled_key_count"], 5)
+        self.assertEqual(body["user"]["enabled_key_count"], 3)
         cross_team = keys["k-482-cross-team"]
         self.assertIsNone(cross_team.get("team_id"), "用户详情可见密钥不展示范围外团队标识")
         self.assertEqual(cross_team.get("project_id"), "p-a", "可见范围内项目标识保留")
@@ -1621,8 +1624,9 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertIsNone(cross_proj.get("project_id"), "用户详情可见密钥不展示范围外项目标识")
         self.assertEqual(
             set(cross_proj),
-            {"id", "subject_id", "enabled", "organization_id", "team_id", "project_id", "agent_id", "is_service_account"},
-            "密钥字段形状不变",
+            {"id", "subject_id", "enabled", "organization_id", "team_id", "project_id", "agent_id",
+             "is_service_account", "status"},
+            "#250：内嵌 keys 只新增只读 status，其余字段形状不变",
         )
         for needle in ("org-b", "tm-b", "tm-b2", "p-b", "p-b2", "团队 B", "外部组织", "u-b-only"):
             self.assertNotIn(needle, detail.text, "用户详情不出现可见范围外归属标识：" + needle)
@@ -1740,7 +1744,7 @@ class OrgAdminScope482Tests(PortalTestBase):
             {"k-a1", "k-a2", "k-a-personal", "k-a-teamonly", "k-482-cross-team", "k-482-cross-proj"},
         )
         self.assertEqual(member_detail.json()["user"]["key_count"], 6)
-        self.assertEqual(member_detail.json()["user"]["enabled_key_count"], 5)
+        self.assertEqual(member_detail.json()["user"]["enabled_key_count"], 3)
         self.assertIsNone(member_keys["k-482-cross-team"].get("team_id"))
         self.assertIsNone(member_keys["k-482-cross-proj"].get("project_id"))
         for needle in ("org-b", "tm-b", "p-b", "团队 B", "外部组织"):
@@ -1753,7 +1757,7 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertEqual(ta_row["org_ids"], ["org-a"])
         self.assertEqual(ta_row["team_ids"], ["tm-a"])
         self.assertEqual(ta_row["key_count"], 5)
-        self.assertEqual(ta_row["enabled_key_count"], 4)
+        self.assertEqual(ta_row["enabled_key_count"], 2, "#250：仅 k-a1/k-a-teamonly 为 active")
         ta_detail = await self.client.get("/api/users/u-shared")
         self.assertEqual(ta_detail.status_code, 200, ta_detail.text)
         ta_body = ta_detail.json()
@@ -1763,7 +1767,7 @@ class OrgAdminScope482Tests(PortalTestBase):
             {"k-a1", "k-a2", "k-a-teamonly", "k-482-cross-team", "k-482-cross-proj"},
         )
         self.assertEqual(ta_body["user"]["key_count"], 5)
-        self.assertEqual(ta_body["user"]["enabled_key_count"], 4)
+        self.assertEqual(ta_body["user"]["enabled_key_count"], 2)
         self.assertIsNone(ta_keys["k-482-cross-team"].get("team_id"))
         self.assertEqual(ta_keys["k-482-cross-team"].get("project_id"), "p-a")
         self.assertEqual(ta_keys["k-482-cross-proj"].get("team_id"), "tm-a")
@@ -1782,7 +1786,8 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertIn("k-482-b-cross", mixed_keys, "绑定可见组织 B 的密钥可见")
         self.assertEqual(mixed_keys["k-482-b-cross"].get("project_id"), "p-a", "绑定可见组织 A 的项目标识保留")
         self.assertEqual(mixed_detail.json()["user"]["key_count"], 9)
-        self.assertEqual(mixed_detail.json()["user"]["enabled_key_count"], 7)
+        # #250：9 把中 k-a1/k-a-personal/k-a-teamonly/k-b1 为 active，其余 revoked 或归属不一致
+        self.assertEqual(mixed_detail.json()["user"]["enabled_key_count"], 4)
 
         # 4) org-b 管理员对称验证：跨组织项目标识清空，本组织团队标识保留。
         self.use_account(self.admin_b, "external")
@@ -1804,7 +1809,7 @@ class OrgAdminScope482Tests(PortalTestBase):
             "org-b 管理员用户详情可见密钥计数含跨标识密钥且不丢行",
         )
         self.assertEqual(b_body["user"]["key_count"], 3)
-        self.assertEqual(b_body["user"]["enabled_key_count"], 2)
+        self.assertEqual(b_body["user"]["enabled_key_count"], 1, "#250：仅 k-b1 为 active")
         b_cross = {row["id"]: row for row in b_body["keys"]}["k-482-b-cross"]
         self.assertIsNone(b_cross.get("project_id"), "org-b 管理员用户详情清空 org-a 项目标识")
         for needle in ("tm-a", "p-a", "团队 A", "研发部"):
@@ -1864,7 +1869,7 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertEqual(root_user_keys["k-482-cross-proj"].get("project_id"), "p-b")
         self.assertEqual(root_user_keys["k-482-b-cross"].get("project_id"), "p-a")
         self.assertEqual(root_user["user"]["key_count"], 9)
-        self.assertEqual(root_user["user"]["enabled_key_count"], 7)
+        self.assertEqual(root_user["user"]["enabled_key_count"], 4)
 
     async def test_ac1_audit_and_usage_rows_hide_out_of_scope_attribution_identifiers(self):
         # 设计补充：审计/认证/被拒/用量事件与详情时间线先按 admin_org_ids（用量另按既有 projects）过滤；

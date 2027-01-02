@@ -19,6 +19,7 @@ import {
   allowedModelsListText,
   fetchKeys,
   fmtTimeShort,
+  keyStatusLabel,
   keyStatusText,
   keyStatusTone,
   keyTypeOf,
@@ -27,6 +28,7 @@ import {
   subjectKindText,
   usageUnavailableWhy,
   type KeyFilter,
+  type KeyStatus,
   type KeyTypeFilter,
   type KeyUsageInfo,
   type VirtualKey,
@@ -37,7 +39,7 @@ import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { formatMicrosAmount } from "@/lib/money";
 import { orgKindText } from "@/lib/organizations";
 import { cn } from "@/lib/utils";
-import { MAX_BATCH_OPS, revocableRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
+import { MAX_BATCH_OPS, batchRevokeTexts, summarizeBatchRevoke, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> }; issuing: boolean; label: string };
 
@@ -84,6 +86,7 @@ export function Keys() {
   const [filterProject, setFilterProject] = useState("");
   const [filterAgent, setFilterAgent] = useState("");
   const [filterServiceAccount, setFilterServiceAccount] = useState("");
+  const [filterStatus, setFilterStatus] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const filter = useMemo<KeyFilter>(
@@ -96,8 +99,9 @@ export function Keys() {
       agent: filterAgent.trim() || undefined,
       service_account:
         filterServiceAccount === "true" ? true : filterServiceAccount === "false" ? false : undefined,
+      status: (filterStatus || undefined) as KeyStatus | undefined,
     }),
-    [filterType, filterUser, filterTeam, filterOrg, filterProject, filterAgent, filterServiceAccount],
+    [filterType, filterUser, filterTeam, filterOrg, filterProject, filterAgent, filterServiceAccount, filterStatus],
   );
 
   const loadQuotas = useCallback(() => {
@@ -205,6 +209,17 @@ export function Keys() {
           <option value="true">仅服务账号</option>
           <option value="false">排除服务账号</option>
         </select>
+        <select
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-[length:var(--text-control)]"
+          value={filterStatus}
+          onChange={(event) => setFilterStatus(event.target.value)}
+          aria-label="密钥状态"
+        >
+          <option value="">全部状态</option>
+          {Object.entries(keyStatusLabel).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
       </div>
 
       {quotaError ? (
@@ -218,32 +233,35 @@ export function Keys() {
       </div>
 
       {canWrite ? (() => {
-        const picked = revocableRows(rows, selected).filter(
-          (row) => can("key.write") && canManageKey(permissions, row.organization_id, row.team_id),
+        const batchSummary = summarizeBatchRevoke(rows, selected, (row) =>
+          can("key.write") && canManageKey(permissions, row.organization_id || row.org_id, row.team_id),
         );
-        const tooMany = picked.length > MAX_BATCH_OPS;
+        const batchTexts = batchRevokeTexts(batchSummary);
+        const showAction = batchTexts.showAction;
+        const picked = batchSummary.revocable;
         return (
           <BatchActionBar
-            count={selected.size}
-            note={tooMany ? `启用中已选 ${picked.length} 把，一份变更最多吊销 ${MAX_BATCH_OPS} 把，请分批操作。` : undefined}
+            count={batchSummary.selected}
+            summary={batchTexts.bar}
+            note={batchTexts.note ?? undefined}
             onClear={() => setSelected(new Set())}
             actions={[
               {
-                label: tooMany ? `批量吊销（最多 ${MAX_BATCH_OPS} 把）` : "批量吊销",
+                label: batchTexts.disabled ? `批量吊销（最多 ${MAX_BATCH_OPS} 把）` : "批量吊销",
                 tone: "warn" as const,
-                disabled: tooMany,
-                title: tooMany ? `一份变更最多 ${MAX_BATCH_OPS} 条操作，请减少选择后分批吊销` : undefined,
+                disabled: batchTexts.disabled,
+                title: batchTexts.disabled ? `一次确认最多吊销 ${MAX_BATCH_OPS} 把，请减少选择后分批吊销` : undefined,
                 onClick: () => {
-                  if (!picked.length || tooMany) return;
+                  if (!picked.length || batchTexts.disabled) return;
                   setPending({
-                    title: "批量吊销 " + picked.length + " 把密钥",
+                    title: batchTexts.confirmTitle ?? "",
                     ops: picked.map((row) => ({ op: "key.revoke", id: row.id })),
                     issuing: false,
                     label: "",
                   });
                 },
               },
-            ].filter(() => picked.length > 0)}
+            ].filter(() => showAction)}
           />
         );
       })() : null}
@@ -271,7 +289,7 @@ export function Keys() {
           <TableState
             kind="empty"
             title={
-              filterType || filterUser || filterTeam || filterOrg || filterProject || filterAgent || filterServiceAccount
+              filterType || filterUser || filterTeam || filterOrg || filterProject || filterAgent || filterServiceAccount || filterStatus
                 ? "没有匹配筛选条件的密钥。"
                 : "密钥库里还没有密钥。点右上角「签发 Key」签第一把。"
             }
@@ -303,7 +321,7 @@ export function Keys() {
               </TableHeader>
               <TableBody>
                 {rows.map((k) => {
-                  const canWrite = can("key.write") && canManageKey(permissions, k.organization_id, k.team_id);
+                  const canWrite = can("key.write") && canManageKey(permissions, k.organization_id || k.org_id, k.team_id);
                   return (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="relative py-3 pr-2 pl-8 align-top">

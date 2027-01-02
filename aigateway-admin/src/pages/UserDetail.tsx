@@ -10,6 +10,7 @@ import { EntityUsageTrend } from "@/components/app/EntityUsageTrend";
 import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
+import { keyStatusText, keyStatusTone } from "@/lib/keys";
 import { UserFormSheet } from "@/components/app/UserFormSheet";
 import { MembershipFormSheet } from "@/components/app/MembershipFormSheet";
 import { UserAuthCard } from "@/components/app/UserAuthCard";
@@ -198,7 +199,7 @@ export function UserDetail() {
                   <TableRow key={key.id} className="border-border/60">
                     <TableCell className="px-4.5 py-2 font-mono text-[length:var(--text-table)]">{key.id}</TableCell>
                     <TableCell className="py-2 text-[length:var(--text-table)] text-muted-foreground">{key.team_id ?? "—"} / {key.project_id ?? "—"}</TableCell>
-                    <TableCell><StatusBadge tone={key.enabled ? "ok" : "off"} /></TableCell>
+                    <TableCell><StatusBadge tone={keyStatusTone[key.status] ?? "off"}>{keyStatusText(key.status)}</StatusBadge></TableCell>
                   </TableRow>
                 ))}
               </TableBody>

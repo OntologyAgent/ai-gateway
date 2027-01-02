@@ -1209,10 +1209,11 @@ class ReadSurfaceAudit143Tests(PortalTestBase):
                 org_keys_body, _ = await self._keys_body(org="org-a")
                 org_keys = org_keys_body["keys"]
                 self.assertEqual(org_row["key_count"], len(org_keys), f"{account_name} 组织 key_count 只计可见密钥")
+                # #250：启用中 = 可见密钥中 status=="active" 的行数（不再按 enabled 布尔近似）
                 self.assertEqual(
                     org_row["enabled_key_count"],
-                    sum(1 for key in org_keys if key["enabled"]),
-                    f"{account_name} 组织 enabled_key_count 只计可见且启用的密钥",
+                    sum(1 for key in org_keys if key["status"] == "active"),
+                    f"{account_name} 组织 enabled_key_count 只计可见且 active 的密钥",
                 )
                 self.assertEqual(org_row["name"], "研发A143")
                 detail = await self._get_json("/api/organizations/org-a")
@@ -1346,13 +1347,13 @@ class ReadSurfaceAudit143Tests(PortalTestBase):
                 self.use_account(self._account(account_name), kind)
                 users = {row["id"]: row for row in (await self._get_json("/api/users"))["users"]}
                 self.assertIn("sub-a" if account_name != "org_admin_b" else "sub-b", users)
-                enabled_visible = await self._enabled_key_ids()
+                active_visible = await self._active_key_ids()
                 for user_id, row in users.items():
                     visible_keys = await self._visible_key_ids(user=user_id)
                     self.assertEqual(row["key_count"], len(visible_keys), f"{account_name} {user_id} key_count")
                     self.assertEqual(
-                        row["enabled_key_count"], len(visible_keys & enabled_visible),
-                        f"{account_name} {user_id} enabled_key_count",
+                        row["enabled_key_count"], len(visible_keys & active_visible),
+                        f"{account_name} {user_id} enabled_key_count 只计可见且 active 的密钥",
                     )
                     detail = await self._get_json(f"/api/users/{user_id}")
                     self.assertEqual({key["id"] for key in detail["keys"]}, visible_keys, f"{account_name} {user_id} 详情 keys")
@@ -1382,7 +1383,7 @@ class ReadSurfaceAudit143Tests(PortalTestBase):
         self.assertIsNone(rows_b["k-other-org-on-pa"]["team_id"])
         self.assertIsNone(rows_b["k-other-org-on-pa"]["project_id"])
         self.assertEqual(detail_b["user"]["key_count"], 2)
-        self.assertEqual(detail_b["user"]["enabled_key_count"], 2)
+        self.assertEqual(detail_b["user"]["enabled_key_count"], 1, "k-b active；k-other-org-on-pa 组织团队不一致不计")
         # 平台超管与不受限内部只读：原始 key 集合与计数
         for account, kind in ((self.root_id, "internal"), (self.no_write, "internal")):
             self.use_account(account, kind)
@@ -1394,9 +1395,9 @@ class ReadSurfaceAudit143Tests(PortalTestBase):
             listing = {row["id"]: row for row in (await self._get_json("/api/users"))["users"]}
             self.assertEqual(listing["sub-a"]["key_count"], len(raw_user_keys))
 
-    async def _enabled_key_ids(self, **query: str) -> set[str]:
+    async def _active_key_ids(self, **query: str) -> set[str]:
         body, _ = await self._keys_body(**query)
-        return {row["id"] for row in body["keys"] if row["enabled"]}
+        return {row["id"] for row in body["keys"] if row["status"] == "active"}
 
     # ── E7 ──────────────────────────────────────────────────────────────────
 

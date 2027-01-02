@@ -145,8 +145,8 @@ test("AC-2 用户目录组织列直接渲染接口 org_ids，不新增组织筛�
   );
   assert.match(
     usersSource,
-    /fetchUsers\(\{\s*q:\s*q\.trim\(\),\s*status\s*\}\)/,
-    "用户目录只按关键词与状态拉取列表，组织列跟随接口返回",
+    /fetchUsers\(\{\s*q:\s*q\.trim\(\),\s*(?:status(?:\s*,\s*team:\s*team\.trim\(\))?|team:\s*team\.trim\(\),\s*status)\s*\}\)/,
+    "用户目录按关键词与状态拉取列表（兼容 #521 团队编号筛选 team 参数，可选且不引入 org 筛选），组织列跟随接口返回",
   );
 
   // 数据层直接透传接口 org 参数与响应，不做前端二次裁剪

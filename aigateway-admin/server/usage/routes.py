@@ -1659,7 +1659,7 @@ async def users(
     for user in raw_users:
         all_orgs = memberships.get(user["id"], [])
         orgs = all_orgs
-        teams = team_members.get(user["id"], [])
+        teams = _visible_user_teams(scope, team_members.get(user["id"], []), attribution_teams)
         if org and not any(m["organization_id"] == org for m in orgs):
             continue
         if team and not any(m["team_id"] == team for m in teams):
@@ -1674,7 +1674,6 @@ async def users(
             continue
         if bounded:
             orgs = _bound_visible_orgs(scope, all_orgs)
-        teams = _visible_user_teams(scope, teams, attribution_teams)
         counts = (
             key_counts.get(user["id"], {})
             if scope.get("unrestricted")

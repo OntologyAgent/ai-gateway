@@ -44,6 +44,8 @@ ORG_INVITE_ROLES = ("org_admin", "org_member")
 TEAM_INVITE_ROLES = ("user", "admin")
 INVITE_LINK_PREFIX = "/accept-invite#token="
 MAX_INITIAL_TEAMS = 100
+INVITE_INVALID_MESSAGE = "邀请链接无效，或账号/目标组织与团队已停用。"
+IDENTITY_NOT_READY_MESSAGE = "身份数据尚未升级，暂时无法接受邀请，请联系管理员先完成迁移。"
 
 _ROLE_LABELS = {
     "org_admin": "组织管理员",
@@ -96,6 +98,43 @@ def _out_of_scope() -> InvitationError:
 
 def _unavailable() -> InvitationError:
     return InvitationError("invitation_unavailable", 503, "邀请服务暂时不可用。")
+
+
+def _invite_invalid() -> InvitationError:
+    return InvitationError("invite_invalid", 400, INVITE_INVALID_MESSAGE)
+
+
+def _identity_model_not_ready(main: Any) -> InvitationError | None:
+    """统一邀请消费/恢复前检查身份模型就绪（复用 #250 判定）；缺表、缺列或不可读失败关闭。"""
+    path = getattr(main, "KEYS_DB", None)
+    detail_prefix = "身份库还没有新身份模型表/列"
+    if not isinstance(path, str) or not path or not Path(path).exists():
+        return InvitationError(
+            "identity_model_not_ready", 503, IDENTITY_NOT_READY_MESSAGE,
+            extra={"detail": detail_prefix + "，先运行 admin migrate --keys <path> 补齐"},
+        )
+    from server.usage.key_query import missing_identity_model
+
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            missing = missing_identity_model(main, conn)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - 身份库不可读按失败关闭
+        return InvitationError(
+            "identity_model_not_ready", 503, IDENTITY_NOT_READY_MESSAGE,
+            extra={"detail": "身份库读不了，先确认可读并运行 admin migrate --keys <path> 补齐"},
+        )
+    if not missing:
+        return None
+    return InvitationError(
+        "identity_model_not_ready", 503, IDENTITY_NOT_READY_MESSAGE,
+        extra={
+            "detail": detail_prefix + "（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐",
+        },
+    )
 
 
 def _invalid() -> dict[str, Any]:
@@ -1024,12 +1063,22 @@ def get_invite_info_for_accept(store: Any, main: Any, token: Any) -> dict[str, A
         result["requires_password"] = True
         return result
 
+    not_ready = _identity_model_not_ready(main)
+    if not_ready is not None:
+        return {
+            "valid": False,
+            "reason": "unavailable",
+            "message": IDENTITY_NOT_READY_MESSAGE,
+        }
+
     try:
         now = store.now()
     except Exception:  # noqa: BLE001
         now = 0
     if record.get("consumed_at") is not None:
-        return {"valid": False, "reason": "used"}
+        if record.get("status") != "failed":
+            return {"valid": False, "reason": "used"}
+        return _retry_invite_info(main, record)
     if record.get("revoked_at") is not None:
         return _invalid()
     if int(record["expires_at"]) <= int(now):
@@ -1069,6 +1118,37 @@ def get_invite_info_for_accept(store: Any, main: Any, token: Any) -> dict[str, A
             {"id": item["id"], "name": item["name"]} for item in target["teams"]
         ],
         "requires_password": account is None,
+        "expires_at": int(record["expires_at"]),
+    }
+
+
+def _retry_invite_info(main: Any, record: Mapping[str, Any]) -> dict[str, Any]:
+    """已消费且任务失败的统一邀请：返回可重试态目标摘要，不返回令牌或账号私有字段。"""
+    try:
+        target = _resolve_invitation_target(main, record)
+    except InvitationError:
+        target = None
+    email = record.get("email")
+    if target is None or not isinstance(email, str) or not email:
+        return {"valid": False, "reason": "used"}
+    organization = target["organization"]
+    team = target["team"]
+    return {
+        "valid": True,
+        "reason": "retry",
+        "target_type": record["target_type"],
+        "email": email,
+        "account_id": None,
+        "organization_id": organization["id"] if organization else None,
+        "organization_name": target["organization_name"],
+        "team_id": team["id"] if team else None,
+        "team_name": target["team_name"],
+        "role": record.get("role"),
+        "role_label": _role_label(record["target_type"], record.get("role")),
+        "initial_teams": [
+            {"id": item["id"], "name": item["name"]} for item in target["teams"]
+        ],
+        "requires_password": False,
         "expires_at": int(record["expires_at"]),
     }
 
@@ -1244,14 +1324,14 @@ async def accept_invitation(
 ) -> dict[str, Any]:
     """接受邀请：旧账号邀请保持原流程；组织/团队邀请原子消费并创建幂等开通任务。"""
     if not isinstance(token, str) or not token:
-        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        raise _invite_invalid()
     token_hash = _hash_token(token)
     try:
         record = store.get_invitation_by_token_hash(token_hash)
     except Exception as exc:  # noqa: BLE001
         raise _unavailable() from exc
     if record is None:
-        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        raise _invite_invalid()
 
     if record.get("target_type") == "account":
         try:
@@ -1261,6 +1341,10 @@ async def accept_invitation(
         except Exception as exc:  # noqa: BLE001
             raise _unavailable() from exc
         return {"activated": True, "login_name": account["login_name"]}
+
+    not_ready = _identity_model_not_ready(main)
+    if not_ready is not None:
+        raise not_ready
 
     if record.get("consumed_at") is not None:
         recovered = await _recover_consumed_invitation(
@@ -1276,20 +1360,20 @@ async def accept_invitation(
     except Exception as exc:  # noqa: BLE001
         raise _unavailable() from exc
     if record.get("revoked_at") is not None:
-        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        raise _invite_invalid()
     if int(record["expires_at"]) <= int(now):
         raise InvitationError("invite_expired", 400, "邀请链接已过期。")
 
     target = _resolve_invitation_target(main, record)
     if target is None:
-        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        raise _invite_invalid()
     email = record.get("email")
     if not isinstance(email, str) or not email:
-        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        raise _invite_invalid()
 
     existing_account = _find_account_by_email(store, main, email)
     if existing_account is not None and existing_account.get("status") == "disabled":
-        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        raise _invite_invalid()
     created_account = existing_account is None
     account_id = (
         str(existing_account["id"]) if existing_account is not None
@@ -1343,12 +1427,12 @@ async def accept_invitation(
                 "SELECT * FROM admin_invitations WHERE token_hash=?", (token_hash,),
             ).fetchone()
             if row is None:
-                raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+                raise _invite_invalid()
             current = dict(row)
             if current.get("consumed_at") is not None:
                 raise InvitationError("invite_used", 400, "邀请链接已使用。")
             if current.get("revoked_at") is not None:
-                raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+                raise _invite_invalid()
             if int(current["expires_at"]) <= now:
                 raise InvitationError("invite_expired", 400, "邀请链接已过期。")
             updated = conn.execute(
@@ -1493,6 +1577,22 @@ def _retry_result(
     }
 
 
+def _authorize_invitation_retry(
+    main: Any, ctx: Any, invitation: Mapping[str, Any],
+) -> None:
+    """按目标邀请范围授权重试：平台超管或目标范围管理员/团队管理员可达。"""
+    if _resolve_role(main, ctx) == "platform_admin":
+        return
+    target_type = invitation.get("target_type")
+    if target_type == "organization":
+        _authorize_org_scope(main, ctx, invitation.get("organization_id"))
+        return
+    if target_type == "team":
+        _authorize_team_scope(main, ctx, invitation.get("team_id"))
+        return
+    raise _out_of_scope()
+
+
 async def retry_invitation_job(
     store: Any,
     main: Any,
@@ -1505,8 +1605,12 @@ async def retry_invitation_job(
     source_ip: Any = None,
     user_agent: Any = None,
 ) -> dict[str, Any]:
-    """重试邀请开通任务：仅允许 failed/pending；不重新消费令牌或创建账号。"""
-    if ctx is not None and _resolve_role(main, ctx) != "platform_admin":
+    """重试邀请开通任务：仅允许 failed/pending；不重新消费令牌或创建账号。
+
+    邀请编号入口按目标邀请范围授权（平台超管/组织管理员/团队管理员）；
+    任务编号入口保持仅平台超管可达（既有任务重试接口）。
+    """
+    if job_id is not None and ctx is not None and _resolve_role(main, ctx) != "platform_admin":
         raise _out_of_scope()
 
     target_job_id: str | None = None
@@ -1538,6 +1642,8 @@ async def retry_invitation_job(
         invitation = _safe_get_invitation(store, resolved_invitation_id)
         if invitation is None:
             raise InvitationError("invite_not_found", 404, "邀请不存在。")
+        if ctx is not None:
+            _authorize_invitation_retry(main, ctx, invitation)
         if invitation.get("revoked_at") is not None and invitation.get("consumed_at") is None:
             raise InvitationError("invite_state_conflict", 409, "邀请已撤销，无法重试开通。")
         if invitation.get("consumed_at") is None:
@@ -1558,6 +1664,8 @@ async def retry_invitation_job(
         if target_job_id is None:
             raise InvitationError("invitation_job_not_found", 404, "开通任务不存在。")
     else:
+        if ctx is not None and _resolve_role(main, ctx) != "platform_admin":
+            raise _out_of_scope()
         if not target_job_id:
             raise InvitationError("invitation_job_not_found", 404, "开通任务不存在。")
         try:
@@ -1679,10 +1787,10 @@ async def accept_invitation_for_identity(
     if record.get("target_type") == "account":
         account_id = record.get("account_id")
         if not isinstance(account_id, str) or not account_id:
-            raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+            raise _invite_invalid()
         account = store.get_account(account_id)
         if account.get("status") == "disabled":
-            raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+            raise _invite_invalid()
         now_iso = utc_iso(now)
         try:
             with store._tx() as conn:
@@ -1720,12 +1828,16 @@ async def accept_invitation_for_identity(
             "created_account": False, "provisioning": "applied", "job_id": None,
         }
 
+    not_ready = _identity_model_not_ready(main)
+    if not_ready is not None:
+        raise not_ready
+
     target = _resolve_invitation_target(main, record)
     if target is None:
-        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        raise _invite_invalid()
     existing_account = _find_account_by_email(store, main, email)
     if existing_account is not None and existing_account.get("status") == "disabled":
-        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        raise _invite_invalid()
     created_account = existing_account is None
     account_id = str(existing_account["id"]) if existing_account is not None else "u-" + secrets.token_hex(6)
     display_name = getattr(identity, "display_name", "") or ""
@@ -1769,12 +1881,12 @@ async def accept_invitation_for_identity(
                 "SELECT * FROM admin_invitations WHERE id=?", (invite_id,),
             ).fetchone()
             if current is None:
-                raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+                raise _invite_invalid()
             current = dict(current)
             if current.get("consumed_at") is not None:
                 raise InvitationError("invite_used", 400, "邀请链接已使用。")
             if current.get("revoked_at") is not None:
-                raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+                raise _invite_invalid()
             if int(current["expires_at"]) <= now:
                 raise InvitationError("invite_expired", 400, "邀请链接已过期。")
             updated = conn.execute(

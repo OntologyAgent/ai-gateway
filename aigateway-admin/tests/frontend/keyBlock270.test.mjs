@@ -237,11 +237,14 @@ test("AC-3 详情页入口按状态启禁用：仅 active 可封禁、仅 blocke
   }
   const detailPage = readSource("pages/KeyDetail.tsx");
 
-  // AC-4：无写权限或绑定范围外账号看不到封禁/解封入口（写入口按 key.write 与 canManageKey 显隐）
+  // AC-4：无写权限或绑定范围外账号看不到封禁/解封入口（写入口按 key.write 与 canManageKey 显隐）。
+  // #251 合入 main 后 KeyDetail 组参改为 key.organization_id || key.org_id 回退（由 #251 的
+  // batchKeyRevoke251 断言强制回退写法）；这里允许可选回退，保持语义强度：
+  // 仍要求 canWrite = can("key.write") && canManageKey(...) 存在且组参首项为 organization_id。
   assert.match(
     detailPage,
-    /const canWrite = can\("key\.write"\) && canManageKey\(permissions, key\.organization_id, key\.team_id\);/,
-    "详情写入口按 key.write 与绑定范围显隐"
+    /const canWrite = can\("key\.write"\) && canManageKey\(permissions, key\.organization_id(?:\s*\|\|\s*key\.org_id)?, key\.team_id\);/,
+    "详情写入口按 key.write 与绑定范围显隐（兼容 #251 organization_id || org_id 回退）"
   );
   assert.match(
     detailPage,

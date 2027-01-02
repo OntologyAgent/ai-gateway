@@ -23,7 +23,16 @@ import {
 } from "@/lib/identity";
 import { keyCreateOp, splitAllowedModels } from "@/lib/keys";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
-import { keyFormGrantTypes, keyFormTeamOptions, scopedOrgOptions, usePermissions } from "@/lib/permissions";
+import {
+  keyFormGrantTypes,
+  keyFormOrgOptions,
+  keyFormTeamOptions,
+  keyFormTeamOrgOptions,
+  keyFormUserOptions,
+  resolveKeyFormGrantType,
+  scopedOrgOptions,
+  usePermissions,
+} from "@/lib/permissions";
 import {
   finalModelIntersection,
   modelLayerText,
@@ -84,7 +93,7 @@ export function KeyFormSheet({
   modelLimits?: ModelLayerLimits | null;
 }) {
   const permissions = usePermissions();
-  const [grantType, setGrantType] = useState<GrantType>("personal");
+  const [requestedGrantType, setGrantType] = useState<GrantType>("personal");
   const [userId, setUserId] = useState("");
   const [teamId, setTeamId] = useState("");
   const [organizationId, setOrganizationId] = useState("");
@@ -119,14 +128,15 @@ export function KeyFormSheet({
     expires?: string;
   }>({});
 
+  const resolvedInitialGrantType = resolveKeyFormGrantType(permissions, initialGrantType);
   const initialForm = useMemo(
     () => ({
       ...EMPTY_FORM,
-      grantType: initialGrantType ?? "personal",
+      grantType: (resolvedInitialGrantType ?? "personal") as GrantType,
       teamId: fixedTeamId ?? "",
       projectId: fixedProjectId ?? "",
     }),
-    [initialGrantType, fixedTeamId, fixedProjectId],
+    [resolvedInitialGrantType, fixedTeamId, fixedProjectId],
   );
 
   useEffect(() => {
@@ -224,6 +234,8 @@ export function KeyFormSheet({
 
   const selectedUser = users.find((user) => user.id === userId) ?? null;
   const effectiveGrantTypes = GRANT_TYPES.filter((type) => keyFormGrantTypes(permissions).includes(type));
+  // 当前归属类型始终收敛到允许集合内（请求值越界或权限收窄时取第一个允许类型）
+  const grantType = (resolveKeyFormGrantType(permissions, requestedGrantType) ?? requestedGrantType) as GrantType;
   const keyFormTeams = keyFormTeamOptions(permissions, teams);
   const eligibleTeams =
     grantType === "team_member"
@@ -234,10 +246,10 @@ export function KeyFormSheet({
   const selectedTeam = teams.find((team) => team.id === teamId) ?? null;
   const teamOrgId = selectedTeam?.organization_id ?? "";
   const effectiveOrgId = teamOrgId || organizationId;
-  const enabledOrgs = orgs.filter((org) => org.enabled);
   const scopedOrgs = scopedOrgOptions(permissions, orgs);
-  const scopedEnabledOrgs = enabledOrgs.filter((org) => scopedOrgs.some((item) => item.id === org.id));
-  const activeUsers = users.filter((user) => user.org_ids.some((orgId) => enabledOrgs.some((org) => org.id === orgId)));
+  const scopedEnabledOrgs = keyFormOrgOptions(permissions, orgs);
+  const teamOrgOptions = keyFormTeamOrgOptions(permissions, orgs, teamOrgId);
+  const userOptions = keyFormUserOptions(permissions, grantType, users, teams, orgs);
   const userOrgOptions = (selectedUser?.org_ids ?? []).map((orgId) => ({
     id: orgId,
     name: orgs.find((org) => org.id === orgId)?.name || orgId,
@@ -262,6 +274,8 @@ export function KeyFormSheet({
   };
 
   const submit = async () => {
+    // 允许集合为空或当前归属类型越界时不产出 op（失败关闭）
+    if (effectiveGrantTypes.length === 0 || !effectiveGrantTypes.includes(grantType)) return;
     const next: typeof fieldErrors = {};
     const project = projectId.trim();
     const application = applicationId.trim();
@@ -357,6 +371,9 @@ export function KeyFormSheet({
     onSubmit([op], { kind: "key_create", values });
   };
 
+  // 允许集合为空：不打开、不渲染提交、不产出 op
+  if (effectiveGrantTypes.length === 0) return null;
+
   return (
     <FormSheet
       open={open}
@@ -422,7 +439,7 @@ export function KeyFormSheet({
                     }}
                   >
                     <option value="">选一个启用中的用户</option>
-                    {activeUsers.map((user) => (
+                    {userOptions.map((user) => (
                       <option key={user.id} value={user.id}>
                         {(user.display_name || user.login_name || user.id) + " · " + user.id}
                       </option>
@@ -491,12 +508,11 @@ export function KeyFormSheet({
                     disabled={Boolean(teamOrgId)}
                   >
                     <option value="">选一个启用中的组织</option>
-                    {teamOrgId && !enabledOrgs.some((org) => org.id === teamOrgId) ? (
-                      <option value={teamOrgId}>{teamOrgId}（团队所属组织）</option>
-                    ) : null}
-                    {scopedEnabledOrgs.map((org) => (
+                    {teamOrgOptions.map((org) => (
                       <option key={org.id} value={org.id}>
-                        {(org.name || org.id) + "（" + orgKindText(org.kind) + "）"}
+                        {org.readonly
+                          ? (org.name || org.id) + "（团队所属组织）"
+                          : (org.name || org.id) + "（" + orgKindText(org.kind) + "）"}
                       </option>
                     ))}
                   </select>
@@ -552,7 +568,7 @@ export function KeyFormSheet({
                       onChange={(event) => setOrganizationId(event.target.value)}
                     >
                       <option value="">选一个启用中的组织</option>
-                      {enabledOrgs.map((org) => (
+                      {scopedEnabledOrgs.map((org) => (
                         <option key={org.id} value={org.id}>
                           {(org.name || org.id) + "（" + orgKindText(org.kind) + "）"}
                         </option>

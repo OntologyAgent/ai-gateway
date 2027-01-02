@@ -44,7 +44,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::adapter::{
     open_store, OpenError, OpenedStore, StartupFailure, StartupFailureKind, StartupFuture,
-    StoreAdapter, StoreSelection,
+    StoreAdapter, StoreConfigRegistry, StoreSelection,
 };
 use super::port::{IdentityFacts, KeyStore, StoreFuture, StoreUnavailable};
 use super::test_support::{
@@ -236,6 +236,32 @@ impl Drop for TempRoot {
     }
 }
 
+/// 经生产注册表解析出中性 SQLite 配置；连接项校验与形状归适配器描述符。
+fn sqlite_keys_config(path: &Path) -> KeysStoreConfig {
+    let path = path.to_string_lossy().into_owned();
+    let get = move |key: &'static str| match key {
+        "GATEWAY_KEYS_STORE" => Ok("sqlite".to_string()),
+        "GATEWAY_KEYS_SQLITE_PATH" => Ok(path.clone()),
+        _ => Err(std::env::VarError::NotPresent),
+    };
+    StoreConfigRegistry::production()
+        .resolve_keys_store(&get)
+        .expect("sqlite 配置应解析成功")
+        .expect("应声明 sqlite 存储")
+}
+
+/// 经生产注册表解析出中性 `redis` 配置（未实现接缝）。
+fn redis_keys_config() -> KeysStoreConfig {
+    let get = |key: &'static str| match key {
+        "GATEWAY_KEYS_STORE" => Ok("redis".to_string()),
+        _ => Err(std::env::VarError::NotPresent),
+    };
+    StoreConfigRegistry::production()
+        .resolve_keys_store(&get)
+        .expect("redis 配置应解析成功")
+        .expect("应声明 redis 存储")
+}
+
 /// 两种存储夹具：SQLite 经生产配置映射（`StoreSelection::from_config`）打开；
 /// 替身只在选择处注入（`StoreSelection::Adapter`），其余装配与入口完全相同。
 #[derive(Clone)]
@@ -247,9 +273,7 @@ enum FixtureStore {
 impl FixtureStore {
     fn selection(&self) -> StoreSelection {
         match self {
-            Self::Sqlite { path } => {
-                StoreSelection::from_config(Some(&KeysStoreConfig::Sqlite { path: path.clone() }))
-            }
+            Self::Sqlite { path } => StoreSelection::from_config(Some(&sqlite_keys_config(path))),
             Self::Double(adapter) => StoreSelection::Adapter(Arc::new(adapter.clone())),
         }
     }
@@ -1227,7 +1251,7 @@ async fn ac1_adapter_startup_failure_contract_and_redis_seam() {
     assert!(open_store(selection).await.expect("未声明应成功").is_none());
 
     // 未实现存储接缝：文案原样保留、位于装配处、不进入适配器。
-    let selection = StoreSelection::from_config(Some(&KeysStoreConfig::Redis));
+    let selection = StoreSelection::from_config(Some(&redis_keys_config()));
     let error = open_store(selection).await.err().expect("redis 应启动失败");
     assert_eq!(
         error,
@@ -1239,8 +1263,7 @@ async fn ac1_adapter_startup_failure_contract_and_redis_seam() {
     // 适配器能打开合法库：返回解析器与启动能力快照 + 结构报告来源。
     let full = root.join("full.db");
     create_sqlite_from_facts(&full, &[&personal_facts()]).await;
-    let selection =
-        StoreSelection::from_config(Some(&KeysStoreConfig::Sqlite { path: full.clone() }));
+    let selection = StoreSelection::from_config(Some(&sqlite_keys_config(&full)));
     let opened = open_store(selection)
         .await
         .expect("合法库应打开成功")
@@ -1354,9 +1377,7 @@ async fn assert_sqlite_failure(
     structure: Option<&str>,
     expected_message: &str,
 ) {
-    let selection = StoreSelection::from_config(Some(&KeysStoreConfig::Sqlite {
-        path: path.to_path_buf(),
-    }));
+    let selection = StoreSelection::from_config(Some(&sqlite_keys_config(path)));
     let error = open_store(selection)
         .await
         .err()

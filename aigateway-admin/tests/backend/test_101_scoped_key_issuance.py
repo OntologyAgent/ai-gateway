@@ -1760,7 +1760,13 @@ class ScopedKeyIssuance101Tests(PortalTestBase):
         self.assertEqual(keys["k-a-cross-team"].get("subject_id"), "u-a", "持有人标识保留")
         self.assertIsNone(keys["k-a-cross-proj"].get("project_id"), "用户详情内嵌密钥清空范围外项目")
         self.assertEqual(body["user"]["key_count"], len(keys), "用户密钥计数按可见密钥重算")
-        self.assertEqual(body["user"]["enabled_key_count"], sum(1 for row in keys.values() if row.get("enabled")), "启用密钥计数同口径")
+        # #250（7ee80528）起用户/组织/Agent/影响面的 enabled_key_count 统一按可见密钥 status == "active" 行数口径；
+        # 保留可见集合与范围裁剪断言，计数仍只统计本用户可见密钥集合内 active 行。
+        self.assertEqual(
+            body["user"]["enabled_key_count"],
+            sum(1 for row in keys.values() if row.get("status") == "active"),
+            "启用密钥计数按可见密钥 status==active 行数同口径（#250）",
+        )
         for needle in ("org-b", "tm-b", "p-b", "团队 B", "外部组织"):
             self.assertNotIn(needle, user_detail.text, "用户详情不泄露范围外标识：" + needle)
         self._assert_no_sensitive(user_detail.text, "用户详情")

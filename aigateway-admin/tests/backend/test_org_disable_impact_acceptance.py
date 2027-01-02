@@ -241,32 +241,48 @@ class OrgDisableImpactAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
     def _seed_keys_db(self) -> None:
         conn = sqlite3.connect(self.keys)
+        # #544 C-6：组织目录入口做完整身份模型就绪检查（7 表 + virtual_keys 归属列），
+        # 本精简夹具原先缺 users/organizations_memberships/teams/projects/agents 的必需展示列，
+        # 补全列定义并同步显式列插入，保留「影响面计数与组织列表同口径」的验证语义。
         conn.executescript(
             "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, enabled INTEGER, name TEXT);"
-            "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT, enabled INTEGER, status TEXT);"
-            "CREATE TABLE organization_memberships (user_id TEXT, organization_id TEXT, enabled INTEGER,"
+            "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, login_name TEXT, display_name TEXT, "
+            "enabled INTEGER, status TEXT);"
+            "CREATE TABLE organization_memberships (user_id TEXT, organization_id TEXT, user_role TEXT, enabled INTEGER,"
             " PRIMARY KEY (user_id, organization_id));"
-            "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, enabled INTEGER);"
-            "CREATE TABLE team_memberships (team_id TEXT, user_id TEXT, enabled INTEGER,"
+            "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, name TEXT, "
+            "team_alias TEXT, description TEXT, enabled INTEGER);"
+            "CREATE TABLE team_memberships (team_id TEXT, user_id TEXT, role TEXT, enabled INTEGER,"
             " PRIMARY KEY (team_id, user_id));"
-            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, enabled INTEGER);"
-            "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, enabled INTEGER, kill_switch INTEGER DEFAULT 0);"
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, project_alias TEXT, "
+            "name TEXT, description TEXT, enabled INTEGER);"
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, enabled INTEGER, "
+            "kill_switch INTEGER DEFAULT 0);"
             "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER,"
             " expires_at TEXT, key_prefix TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT,"
             " agent_id TEXT, is_service_account INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0);"
             "INSERT INTO organizations VALUES ('org-a','t1','internal',1,'研发');"
             "INSERT INTO organizations VALUES ('org-b','t1','external',1,'外部');"
             "INSERT INTO organizations VALUES ('org-off','t1','internal',0,'已停用');"
-            "INSERT INTO users VALUES ('u1','t1',1,'active');"
-            "INSERT INTO users VALUES ('u2','t1',0,'disabled');"
-            "INSERT INTO users VALUES ('u3','t1',1,'active');"
-            "INSERT INTO teams VALUES ('tm-a','t1','org-a',1);"
-            "INSERT INTO teams VALUES ('tm-b','t1','org-b',1);"
+            "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) "
+            "VALUES ('u1','t1','internal','u1','u1',1,'active');"
+            "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) "
+            "VALUES ('u2','t1','internal','u2','u2',0,'disabled');"
+            "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) "
+            "VALUES ('u3','t1','internal','u3','u3',1,'active');"
+            "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) "
+            "VALUES ('tm-a','t1','org-a','团队 A',NULL,NULL,1);"
+            "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) "
+            "VALUES ('tm-b','t1','org-b','团队 B',NULL,NULL,1);"
             # 主体数按成员关系行去重，含已停用成员关系（u2 的 enabled=0 仍算）
-            "INSERT INTO organization_memberships VALUES ('u1','org-a',1);"
-            "INSERT INTO organization_memberships VALUES ('u2','org-a',0);"
-            "INSERT INTO organization_memberships VALUES ('u3','org-a',1);"
-            "INSERT INTO organization_memberships VALUES ('u4','org-b',1);"
+            "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) "
+            "VALUES ('u1','org-a','org_member',1);"
+            "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) "
+            "VALUES ('u2','org-a','org_member',0);"
+            "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) "
+            "VALUES ('u3','org-a','org_member',1);"
+            "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) "
+            "VALUES ('u4','org-b','org_member',1);"
         )
         future = _iso_offset(30 * 86400)
         past = _iso_offset(-86400)

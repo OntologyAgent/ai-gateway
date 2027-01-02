@@ -8,9 +8,6 @@
 #[allow(dead_code)]
 // `read_request_body` 的 5 条单测见 `body_limit.rs` `#[cfg(test)]`；本文件只测 `decode_if_needed`
 mod body_limit;
-#[path = "../src/config.rs"]
-#[allow(dead_code)] // `Config::try_from_env` 由 `skeleton.rs` 黑盒覆盖；本文件只测纯函数
-mod config;
 #[path = "../src/edge.rs"]
 #[allow(dead_code)] // bin crate 无 lib target，`#[path]` 引入的 mod 大部分项本文件用不到
 mod edge;

@@ -1271,6 +1271,8 @@ mod tests {
 #[cfg(test)]
 mod store_adapter_contract_285_tests;
 #[cfg(test)]
+mod store_config_descriptor_286_tests;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests_284;

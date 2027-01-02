@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from server.auth.store import AuthError, AuthStore
+from server.core.read_helpers import _optional_columns
 from server.onboarding import mail, sso_email
 from server.onboarding.identities import ProviderIdentity
 from server.onboarding.oidc import subject_digest
@@ -38,6 +39,8 @@ CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TE
 CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT);
 CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id));
 CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT);
+CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0);
 """
 
 
@@ -99,7 +102,10 @@ class SsoFlowTests(unittest.TestCase):
         self.store = OnboardingStore(self.admin_db, now_fn=self.clock)
         make_keys_db(Path(self.keys_db))
         make_registry_db(Path(self.registry_db))
-        self.main = SimpleNamespace(ADMIN_DB=self.admin_db, KEYS_DB=self.keys_db, REGISTRY_DB=self.registry_db)
+        self.main = SimpleNamespace(
+            ADMIN_DB=self.admin_db, KEYS_DB=self.keys_db, REGISTRY_DB=self.registry_db,
+            _optional_columns=_optional_columns,
+        )
         self.env_patch = mock.patch.dict(
             os.environ, {"ADMIN_MAIL_SECRET_KEY": "test-mail-secret-key-0123456789abcdef"},
             clear=False,

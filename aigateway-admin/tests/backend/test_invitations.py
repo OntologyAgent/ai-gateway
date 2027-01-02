@@ -22,6 +22,7 @@ from fastapi import FastAPI
 
 import server.main as admin_main
 from server.auth.store import AuthError, AuthStore, hash_password, utc_iso
+from server.core.read_helpers import _optional_columns
 from server.onboarding import invitation_routes, invitations, mail
 from server.onboarding.store import OnboardingStore
 from server.system import change_flow
@@ -55,6 +56,8 @@ CREATE TABLE projects (
     id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT,
     name TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT
 );
+CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0);
 """
 
 
@@ -179,6 +182,7 @@ class InvitationFixture(unittest.TestCase):
             ADMIN_DB=self.admin_db,
             KEYS_DB=self.keys_db,
             REGISTRY_DB=str(root / "registry.db"),
+            _optional_columns=_optional_columns,
             _role_of=lambda account_id: self.roles.get(account_id),
         )
         self.env_patch = mock.patch.dict(os.environ, {SECRET_ENV: TEST_SECRET_KEY}, clear=False)
@@ -1596,16 +1600,24 @@ class InvitationRetryTests(InvitationFixture):
     def test_retry_only_allows_failed_or_pending_and_requires_admin(self):
         created = self.create_org_invite(email="retry-auth@example.com")
         inv_id = created["invitation"]["id"]
-        # 尚未接受、没有任务
-        with self.assert_error("invite_state_conflict", status=409):
-            self.retry(inv_id, ctx=self.ctx(self.platform_admin))
+        # 尚未接受、没有任务：平台超管与有范围组织管理员均按状态 409 拒绝
+        for actor in (self.platform_admin, self.org_admin_a):
+            with self.subTest(actor=actor):
+                with self.assert_error("invite_state_conflict", status=409):
+                    self.retry(inv_id, ctx=self.ctx(actor))
         # 接受但失败
         failing = FakeRunner(self.keys_db, fail=True)
         self.accept(created["invite"]["token"], TEST_PASSWORD, "Auth", runner=failing)
-        for actor in (self.org_admin_a, self.ops_account, self.machine_account):
+        # #543：服务层不再限定平台超管，按目标邀请范围授权；范围外角色仍 403
+        for actor in (self.ops_account, self.machine_account):
             with self.subTest(actor=actor):
                 with self.assert_error("out_of_scope", status=403):
                     self.retry(inv_id, ctx=self.ctx(actor))
+        by_org_admin = self.retry(
+            inv_id, ctx=self.ctx(self.org_admin_a), runner=FakeRunner(self.keys_db)
+        )
+        self.assertEqual(by_org_admin["provisioning"], "applied")
+        self.assertEqual(by_org_admin["invitation_status"], "accepted")
         ok = self.retry(inv_id, ctx=self.ctx(self.platform_admin), runner=FakeRunner(self.keys_db))
         self.assertEqual(ok["provisioning"], "applied")
 

@@ -419,23 +419,37 @@ test("AC-2 AC-4 密钥入口判定：平台超管/组织管理员范围或 manag
   assert.deepEqual(keyFormGrantTypes(T("org_member", { managedTeamIds: [] })), []);
   assert.deepEqual(keyFormGrantTypes(T("org_admin", { adminOrgIds: [] })), []);
 
-  const teams = [{ id: "tm-a" }, { id: "tm-a2" }, { id: "tm-b" }];
+  // #101 Q6②：团队夹具补组织归属；组织管理员按「团队所属组织 ∈ adminOrgIds 或团队 id ∈ managedTeamIds」过滤。
+  const teams = [
+    { id: "tm-a", organization_id: "org-a" },
+    { id: "tm-a2", organization_id: "org-a" },
+    { id: "tm-b", organization_id: "org-b" },
+  ];
   assert.deepEqual(keyFormTeamOptions(T("platform_admin"), teams), teams);
-  assert.deepEqual(keyFormTeamOptions(T("org_admin", { adminOrgIds: ["org-a"] }), teams), teams);
-  assert.deepEqual(keyFormTeamOptions(T("org_member", { managedTeamIds: ["tm-b"] }), teams), [{ id: "tm-b" }]);
-  assert.deepEqual(keyFormTeamOptions(T("internal_member", { managedTeamIds: ["tm-b"] }), teams), [{ id: "tm-b" }]);
+  assert.deepEqual(
+    keyFormTeamOptions(T("org_admin", { adminOrgIds: ["org-a"] }), teams),
+    [teams[0], teams[1]],
+    "组织管理员签发团队选项只列管理组织团队（#101 Q6）"
+  );
+  assert.deepEqual(
+    keyFormTeamOptions(T("org_admin", { adminOrgIds: ["org-a"], managedTeamIds: ["tm-b"] }), teams),
+    teams,
+    "混合角色组织管理员管理的跨组织团队仍列（#101 Q6）"
+  );
+  assert.deepEqual(keyFormTeamOptions(T("org_member", { managedTeamIds: ["tm-b"] }), teams), [teams[2]]);
+  assert.deepEqual(keyFormTeamOptions(T("internal_member", { managedTeamIds: ["tm-b"] }), teams), [teams[2]]);
   assert.deepEqual(keyFormTeamOptions(T("org_member", { managedTeamIds: [] }), teams), []);
 
   const keysPage = readSource("pages/Keys.tsx");
   assert.match(keysPage, /import\s*\{[^}]*canManageKey[^}]*\}\s*from\s*"@\/lib\/permissions"/);
   assert.match(keysPage, /import\s*\{[^}]*canIssueKeys[^}]*\}\s*from\s*"@\/lib\/permissions"/);
   assert.match(keysPage, /canIssueKeys\(permissions\)/, "顶部签发入口按可签发范围显隐");
-  assert.match(keysPage, /canManageKey\(permissions,\s*k\.organization_id,\s*k\.team_id\)/, "密钥行操作按密钥归属组织/团队判定");
-  assert.match(keysPage, /canManageKey\(permissions,\s*row\.organization_id,\s*row\.team_id\)/, "批量吊销只对可管理密钥生效");
+  assert.match(keysPage, /canManageKey\(permissions,\s*k\.organization_id\s*\|\|\s*k\.org_id,\s*k\.team_id\)/, "密钥行操作按密钥归属组织（organization_id 回退 org_id）/团队判定（#101 Q6）");
+  assert.match(keysPage, /canManageKey\(permissions,\s*row\.organization_id\s*\|\|\s*row\.org_id,\s*row\.team_id\)/, "批量吊销只对可管理密钥生效（#101 Q6 组织回退）");
 
   const keyDetail = readSource("pages/KeyDetail.tsx");
   assert.match(keyDetail, /import\s*\{[^}]*canManageKey[^}]*\}\s*from\s*"@\/lib\/permissions"/);
-  assert.match(keyDetail, /const canWrite = can\("key\.write"\)\s*&&\s*canManageKey\(permissions,\s*key\.organization_id,\s*key\.team_id\)/, "密钥详情写入口按密钥归属判定");
+  assert.match(keyDetail, /const canWrite = can\("key\.write"\)\s*&&\s*canManageKey\(permissions,\s*key\.organization_id\s*\|\|\s*key\.org_id,\s*key\.team_id\)/, "密钥详情写入口按密钥归属判定（#101 Q6 组织回退）");
   assert.match(keyDetail, /\{canWrite \? \(/, "详情写入口仍统一按 canWrite 显隐");
 
   const projectDetail = readSource("pages/ProjectDetail.tsx");
@@ -448,7 +462,7 @@ test("AC-2 AC-4 密钥入口判定：平台超管/组织管理员范围或 manag
   const keyForm = readSource("components/app/KeyFormSheet.tsx");
   assert.match(keyForm, /keyFormGrantTypes\(permissions\)/, "签发表单归属类型按能力限定");
   assert.match(keyForm, /keyFormTeamOptions\(permissions,\s*teams\)/, "签发表单团队选项限管理团队");
-  assert.match(keyForm, /scopedOrgOptions\(permissions,\s*orgs\)/, "签发表单组织选项按 adminOrgIds 限定");
+  assert.match(keyForm, /(?:scopedOrgOptions|keyFormOrgOptions)\(permissions,\s*orgs\)/, "签发表单组织选项按 adminOrgIds 限定（#101 Q6 复用/封装同口径）");
   assert.match(keyForm, /GRANT_TYPES:\s*GrantType\[\]\s*=\s*\["personal",\s*"team_member",\s*"service_account",\s*"agent"\]/, "保留四类归属常量供类型推导");
   assert.match(keyForm, /GRANT_TYPES\.filter\(/, "按可签发能力过滤归属类型");
 });
@@ -776,7 +790,19 @@ test("AC-2 AC-4 嵌套 enabled 数值 1/0 回归：写范围推导与团队管�
   assert.equal(canManageKey(orgAdminA, "org-a", null), true, "本组织个人/Agent 密钥行可管理");
   assert.equal(canManageKey(orgAdminA, "org-b", "tm-b"), false, "非管理组织密钥行不显示写入口");
   assert.deepEqual(keyFormGrantTypes(orgAdminA), ["personal", "team_member", "service_account", "agent"], "组织管理员签发表单四类归属可用");
-  assert.deepEqual(keyFormTeamOptions(orgAdminA, [{ id: "tm-a" }, { id: "tm-b" }]), [{ id: "tm-a" }, { id: "tm-b" }], "组织管理员签发团队选项全量");
+  assert.deepEqual(
+    keyFormTeamOptions(orgAdminA, [{ id: "tm-a", organization_id: "org-a" }, { id: "tm-b", organization_id: "org-b" }]),
+    [{ id: "tm-a", organization_id: "org-a" }],
+    "组织管理员签发团队选项只列管理组织团队（#101 Q6）"
+  );
+  assert.deepEqual(
+    keyFormTeamOptions(
+      { ...orgAdminA, managedTeamIds: ["tm-b"] },
+      [{ id: "tm-a", organization_id: "org-a" }, { id: "tm-b", organization_id: "org-b" }]
+    ),
+    [{ id: "tm-a", organization_id: "org-a" }, { id: "tm-b", organization_id: "org-b" }],
+    "混合角色管理团队仍列（#101 Q6）"
+  );
   assert.deepEqual(scopedOrgOptions(orgAdminA, [{ id: "org-a" }, { id: "org-b" }]), [{ id: "org-a" }], "组织选项只列管理组织");
   assert.equal(canManageTeamMembers(orgAdminA, teamCtx({ teamOrgId: "org-a" })), true, "本组织团队成员写入口可见");
   assert.equal(canManageTeamInvites(orgAdminA, teamCtx({ teamOrgId: "org-a" })), true, "本组织团队邀请入口可见");
@@ -907,7 +933,7 @@ test("AC-2 AC-4 嵌套 enabled 数值 1/0 回归：写范围推导与团队管�
   const keysPage = readSource("pages/Keys.tsx");
   assert.match(keysPage, /const canWrite = can\("key\.write"\) && canIssueKeys\(permissions\)/, "Keys 顶部签发入口门控");
   assert.match(keysPage, /\{canWrite \? \(\s*<>[\s\S]{0,720}?签发 Key/, "Keys 顶部签发 Key 入口受门控");
-  const keyRowGate = keysPage.indexOf('const canWrite = can("key.write") && canManageKey(permissions, k.organization_id, k.team_id);');
+  const keyRowGate = keysPage.indexOf('const canWrite = can("key.write") && canManageKey(permissions, k.organization_id || k.org_id, k.team_id);');
   assert.ok(keyRowGate >= 0, "Keys 行内写入口按密钥归属门控");
   const keyRowBlock = keysPage.slice(keyRowGate, keysPage.indexOf("</TableRow>", keyRowGate));
   assert.match(keyRowBlock, /\{canWrite \? \(\s*<Button[\s\S]{0,600}?吊销/, "Keys 行内吊销入口受密钥归属门控");
@@ -1051,7 +1077,7 @@ test("AC-2 AC-4 D-1 回归：internal_member 团队管理员真实 actions（无
   assert.match(keysPage, /\{canWrite \? \(\s*<>[\s\S]{0,720}?签发 Key/, "Keys 顶部签发 Key 入口受门控");
   assert.match(
     keysPage,
-    /const canWrite = can\("key\.write"\) && canManageKey\(permissions, k\.organization_id, k\.team_id\);/,
+    /const canWrite = can\("key\.write"\) && canManageKey\(permissions, k\.organization_id \|\| k\.org_id, k\.team_id\);/,
     "Keys 行内写入口保留 key.write 与归属判定"
   );
 

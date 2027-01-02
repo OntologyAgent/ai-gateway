@@ -63,13 +63,15 @@ test("AC-1 KeyFormSheet 主体与组织联动、启用过滤、组织随主体�
     assert.ok(sheet.includes(label), `缺少归属类型标签：${label}`);
   }
 
-  // 只列出启用中的用户、团队、项目与组织
+  // 只列出启用中的用户、团队、项目与组织（#101 Q6：个人/Agent/团队成员选项按归属类型与可见启用范围限定，
+  // 不再直接把全量 enabledOrgs 暴露给表单；语义强度保持为「只列启用且范围内」）
   assert.match(sheet, /fetchUsers\(\{\s*status:\s*"active"\s*\}\)/);
   assert.match(sheet, /userPayload\.users\.filter\(\(user\)\s*=>\s*user\.enabled\)/);
   assert.match(sheet, /teamPayload\.teams\.filter\(\(team\)\s*=>\s*team\.enabled\)/);
   assert.match(sheet, /projectPayload\.projects\.filter\(\(project\)\s*=>\s*project\.enabled\)/);
-  assert.match(sheet, /const enabledOrgs\s*=\s*orgs\.filter\(\(org\)\s*=>\s*org\.enabled\)/);
-  assert.match(sheet, /user\.org_ids\.some\(\(orgId\)\s*=>\s*enabledOrgs\.some\(\(org\)\s*=>\s*org\.id\s*===\s*orgId\)\)/);
+  assert.match(sheet, /keyFormOrgOptions\(permissions,\s*orgs\)/, "启用组织选项按管理范围限定（#101 Q6）");
+  assert.match(sheet, /keyFormUserOptions\(permissions,\s*grantType,/, "用户选项按归属类型与可见启用范围限定（#101 Q6）");
+  assert.doesNotMatch(sheet, /enabledOrgs\.map\(/, "不得直接渲染全量启用组织（#101 Q6）");
 
   // 个人：组织选项只能来自所选用户已加入的组织，未选用户或无组织时禁用；单一组织自动带出
   assert.match(sheet, /const userOrgOptions\s*=\s*\(selectedUser\?\.org_ids\s*\?\?\s*\[\]\)\.map/);

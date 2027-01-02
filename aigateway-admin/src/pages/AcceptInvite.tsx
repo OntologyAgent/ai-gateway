@@ -84,6 +84,39 @@ export function AcceptInvite() {
     });
   }
 
+  async function retryAfterFailure() {
+    if (busy || !token) return;
+    setBusy(true);
+    setError(null);
+    const result = await acceptInvite(token, {});
+    if (!result.ok) {
+      setBusy(false);
+      setError(result.error);
+      return;
+    }
+    const retryInfo = info ?? {
+      valid: true,
+      reason: "retry",
+      target_type: "team",
+      requires_password: false,
+    };
+    const outcome = inviteAcceptOutcome({ result, info: retryInfo });
+    const enterAdmin = inviteAcceptEntersAdmin({ result, info: retryInfo });
+    if (enterAdmin) {
+      const session = await getSession().catch(() => null);
+      if (session?.authenticated) {
+        window.location.assign("/");
+        return;
+      }
+    }
+    setBusy(false);
+    setDone({
+      outcome: result.message ? { ...outcome, detail: result.message } : outcome,
+      lines: summary?.lines ?? [],
+      enterAdmin,
+    });
+  }
+
   return (
     <div className="relative z-1 grid min-h-dvh place-items-center px-6">
       <div className="glass w-full max-w-[400px] rounded-card p-5">
@@ -114,6 +147,18 @@ export function AcceptInvite() {
               </div>
             ) : null}
             <p className="text-[length:var(--text-section-title)] text-muted-foreground">{done.outcome.detail}</p>
+            {done.outcome.tone === "warn" ? (
+              <Button
+                type="button"
+                onClick={() => void retryAfterFailure()}
+                disabled={busy}
+                className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]"
+              >
+                {busy ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
+                重试开通
+              </Button>
+            ) : null}
+            {error ? <div role="alert" className="text-[length:var(--text-table)] text-destructive">{error}</div> : null}
             <Button asChild type="button" className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">
               <Link to="/">{done.enterAdmin ? "进入管理面" : "去登录"}</Link>
             </Button>
@@ -122,11 +167,26 @@ export function AcceptInvite() {
           <p className="text-[length:var(--text-section-title)] text-muted-foreground">正在校验邀请链接…</p>
         ) : !info.valid ? (
           <div className="space-y-2">
-            <p className="text-[length:var(--text-body)] text-destructive">邀请链接无效、已过期或已使用。</p>
-            <p className="text-[length:var(--text-section-title)] text-muted-foreground">请联系平台超管重新发送邀请链接。</p>
+            <p className="text-[length:var(--text-body)] text-destructive">
+              {info.reason === "unavailable"
+                ? (info.message || "身份数据尚未升级，暂时无法接受邀请，请联系管理员先完成迁移。")
+                : info.reason === "expired"
+                  ? "邀请链接已过期。"
+                  : info.reason === "used"
+                    ? "邀请链接已使用。"
+                    : "邀请链接无效，或账号/目标组织与团队已停用。"}
+            </p>
+            {info.reason === "unavailable" ? null : (
+              <p className="text-[length:var(--text-section-title)] text-muted-foreground">请联系平台超管重新发送邀请链接。</p>
+            )}
           </div>
         ) : (
           <form onSubmit={submit} className="space-y-3">
+            {info.reason === "retry" ? (
+              <p className="text-[length:var(--text-section-title)] text-muted-foreground">
+                上次开通未完成，可点击「重试开通」再试。
+              </p>
+            ) : null}
             {legacy ? (
               <p className="text-[length:var(--text-section-title)] text-muted-foreground">
                 为账号 <b className="break-all text-foreground">{info.login_name}</b> 设置登录密码。
@@ -212,11 +272,13 @@ export function AcceptInvite() {
                 ? requiresPassword
                   ? "设置中…"
                   : "处理中…"
-                : legacy
-                  ? "设置密码并激活"
-                  : requiresPassword
-                    ? "设置密码并接受邀请"
-                    : "接受邀请"}
+                : info.reason === "retry"
+                  ? "重试开通"
+                  : legacy
+                    ? "设置密码并激活"
+                    : requiresPassword
+                      ? "设置密码并接受邀请"
+                      : "接受邀请"}
             </Button>
           </form>
         )}

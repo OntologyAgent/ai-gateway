@@ -159,10 +159,7 @@ export function Upstreams() {
 
   const { state } = useGatewayStatus();
 
-  const load = useCallback(() => {
-    setLoading(true);
-    // 数据变了，旧的探测结论就不再对应现状，一并清掉
-    setProbes({});
+  const fetchData = useCallback(() => {
     Promise.all([fetchEndpoints(), fetchProviders()])
       .then(([endpoints, providerList]) => {
         setRows(endpoints.endpoints);
@@ -173,9 +170,16 @@ export function Upstreams() {
       .finally(() => setLoading(false));
   }, []);
 
+  const load = useCallback(() => {
+    setLoading(true);
+    // 数据变了，旧的探测结论就不再对应现状，一并清掉
+    setProbes({});
+    fetchData();
+  }, [fetchData]);
+
   useEffect(() => {
-    load();
-  }, [load]);
+    fetchData();
+  }, [fetchData]);
 
   const groups = useMemo(() => {
     const map = new Map<string, Endpoint[]>();

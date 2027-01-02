@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -25,12 +25,17 @@ export function ProviderProbeDialog({
   const [running, setRunning] = useState(false);
   /** 默认非流式（快、便宜，只看通不通与响应时间）；流式是 200 字自我介绍，带回首字 / 总耗时 / token 数 / 速度。 */
   const [stream, setStream] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    setRows(endpoints.map((endpoint) => ({ endpoint, state: "wait" })));
-    setRunning(false);
-  }, [open, endpoints]);
+  // 打开或线路集合（按线路 id 内容比较）变化时在渲染期重置：只记上次的 { open, 线路 id 键 }，
+  // 新数组引用但内容不变不重置，避免循环置状态；open 为 false 不重置，stream 保持。
+  const [lastReset, setLastReset] = useState<{ open: boolean; endpoints: string }>({ open: false, endpoints: "" });
+  const endpointsKey = JSON.stringify(endpoints.map((endpoint) => endpoint.id));
+  if (lastReset.open !== open || lastReset.endpoints !== endpointsKey) {
+    setLastReset({ open, endpoints: endpointsKey });
+    if (open) {
+      setRows(endpoints.map((endpoint) => ({ endpoint, state: "wait" })));
+      setRunning(false);
+    }
+  }
 
   /** 换测法：已出的结果作废，重新摆好等下一次开始。 */
   const switchMode = (next: boolean) => {

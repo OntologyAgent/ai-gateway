@@ -78,7 +78,8 @@
 - 失败开放：余额查询是只读旁路，不写用量事件、不碰熔断器、不改选路 / 配额 / 接入方启停，也不因余额为 0 自动停用接入方；失败只影响本次响应。
 - 零泄露：响应、错误与日志不出现上游主机名、URL、密钥、密文或原始响应正文。
 - 8 个编译期适配器：`deepseek_balance`、`openrouter_credits`（两者非实验性）；`moonshot_balance`、`siliconflow_balance`、`zhipu_balance`、`zhipu_coding_quota`、`minimax_coding_quota`、`kimi_coding_quota`（实验性）。实验性适配器的上游端点与字段来自参考实现，尚未逐家真钥验收；需要下线时把模板改成 `unsupported`，不需要改代码。
-- 14 个内置模板覆盖：支持 8 个——DeepSeek、OpenRouter、Moonshot、SiliconFlow、智谱余额、智谱 Coding Plan、MiniMax M Plan、Kimi Coding Plan；不支持 6 个并带原因——OpenAI `requires_admin_key`、Anthropic `inference_key_not_accepted`、DashScope / 火山引擎 `requires_cloud_credentials`、MiniMax 标准 API `no_public_api`、custom `custom_required`。
+- 15 个内置模板覆盖：支持 8 个——DeepSeek、OpenRouter、Moonshot、SiliconFlow、智谱余额、智谱 Coding Plan、MiniMax M Plan、Kimi Coding Plan；不支持 7 个并带原因——OpenAI `requires_admin_key`、Anthropic `inference_key_not_accepted`、DashScope / 火山引擎 `requires_cloud_credentials`、MiniMax 标准 API 与 `minimax-cn`（MiniMax 国内版）`no_public_api`、custom `custom_required`。
+- MiniMax 国内版与国际版模板：国内版 `minimax-cn`（MiniMax 国内版）指向 `api.minimax.cn`，国际版 `minimax`（MiniMax 国际版）指向 `api.minimax.io`；两者域名不同，密钥需与版本匹配使用（国内 Key 用国内版模板、国际 Key 用国际版模板），错配时获取模型会返回上游认证失败。
 - 测试：`gateway/src/presets.rs` 模板校验单测、`gateway/src/balance/parsers.rs` 适配器解析单测、`gateway/src/balance/mod.rs` 出站 / 缓存 / 并发单测，`gateway/tests/admin_provider_balance.rs` 集成测试（守卫、错误码、统一信封、零泄露、`Cache-Control: no-store`、失败不影响熔断 / 用量 / 启停）。
 - 设计口径见 `design/ai-gateway-管理面上游余额与额度查询设计.md`。
 

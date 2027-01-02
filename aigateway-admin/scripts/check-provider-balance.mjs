@@ -108,9 +108,10 @@ const PROVIDERS_API = PROVIDER_META.map((item, index) => ({
 
 const PRESET_NAMES = {
   deepseek: "DeepSeek",
+  "minimax-cn": "MiniMax 国内版",
   "zhipu-coding": "智谱 Coding Plan",
   openai: "OpenAI",
-  minimax: "MiniMax",
+  minimax: "MiniMax 国际版",
   "minimax-coding": "MiniMax M Plan",
   moonshot: "Moonshot",
 };

@@ -1,0 +1,1038 @@
+{
+  "_comment": "议题 #549 基线模板快照：取自提交 5b912f32f82603e117b0990c756f5d39004ed185 的 gateway/provider-presets.json（14 个模板）。只读对照用：除 minimax 仅名称改为 MiniMax 国际版、并在 minimax 之前新增 minimax-cn 外，其余模板字段与相对顺序必须与快照一致。模板目录有意调整时按设计同步更新本文件与测试方案。",
+  "source_commit": "5b912f32f82603e117b0990c756f5d39004ed185",
+  "source_path": "gateway/provider-presets.json",
+  "presets": [
+    {
+      "preset_id": "deepseek",
+      "name": "DeepSeek",
+      "family": "DeepSeek",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat",
+        "openai_responses"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.deepseek.com/anthropic",
+        "openai_chat": "https://api.deepseek.com",
+        "openai_responses": "https://api.deepseek.com"
+      },
+      "icon_key": "deepseek",
+      "brand_color": "#4D6BFE",
+      "website": "https://www.deepseek.com",
+      "api_key_url": "https://platform.deepseek.com/api_keys",
+      "models_url": "https://api.deepseek.com/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+          "label": "DeepSeek 定价",
+          "extract_hint": "提取模型输入、输出与缓存读取单价及生效时间",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "changelog",
+          "kind": "changelog",
+          "url": "https://api-docs.deepseek.com/zh-cn/news/",
+          "label": "DeepSeek 更新日志",
+          "extract_hint": "提取新模型、价格调整与接口变更公告",
+          "enabled_by_default": false,
+          "priority": 40
+        }
+      ],
+      "default_models": [
+        {
+          "client": "deepseek-v4-pro",
+          "upstream": "deepseek-v4-pro",
+          "context_window": 1048576,
+          "max_output_tokens": 393216,
+          "input_modalities": [
+            "text"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "deepseek-flash",
+          "upstream": "deepseek-flash",
+          "context_window": 1048576,
+          "max_output_tokens": 393216,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "deepseek_balance",
+        "parser_version": 1,
+        "url": "https://api.deepseek.com/user/balance",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": false
+      }
+    },
+    {
+      "preset_id": "dashscope",
+      "name": "阿里百炼",
+      "family": "阿里云",
+      "category": "cloud",
+      "protocols": [
+        "openai_chat"
+      ],
+      "base_urls": {
+        "openai_chat": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+      },
+      "icon_key": "dashscope",
+      "brand_color": "#FF6A00",
+      "website": "https://www.aliyun.com/product/bailian",
+      "api_key_url": "https://bailian.console.aliyun.com/",
+      "models_url": "https://dashscope.aliyuncs.com/compatible-mode/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "label": "阿里百炼模型价格",
+          "extract_hint": "提取千问及三方模型的输入、输出与缓存单价及生效时间",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://help.aliyun.com/zh/model-studio/models",
+          "label": "阿里百炼模型规格与计费",
+          "extract_hint": "提取模型列表、上下文、输出上限与计费方式",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "qwen4-max",
+          "upstream": "qwen4-max",
+          "context_window": 1000000,
+          "max_output_tokens": 262144,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "xhigh"
+          ],
+          "effort_default": "high"
+        }
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "requires_cloud_credentials"
+      }
+    },
+    {
+      "preset_id": "volcengine",
+      "name": "火山方舟",
+      "family": "火山引擎",
+      "category": "cloud",
+      "protocols": [
+        "openai_chat"
+      ],
+      "base_urls": {
+        "openai_chat": "https://ark.cn-beijing.volces.com/api/v3"
+      },
+      "icon_key": "volcengine",
+      "brand_color": "#1664FF",
+      "website": "https://www.volcengine.com/product/ark",
+      "api_key_url": "https://console.volcengine.com/ark",
+      "models_url": "https://ark.cn-beijing.volces.com/api/v3/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://docs.volcengine.com/docs/ark/model-pricing",
+          "label": "火山方舟模型价格",
+          "extract_hint": "提取豆包等模型的输入、输出与缓存单价及生效时间",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://docs.volcengine.com/docs/ark/model-list",
+          "label": "火山方舟模型列表",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "doubao-seed-evolving",
+          "upstream": "doubao-seed-evolving",
+          "context_window": 1048576,
+          "max_output_tokens": 262144,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "requires_cloud_credentials"
+      }
+    },
+    {
+      "preset_id": "siliconflow",
+      "name": "硅基流动",
+      "family": "SiliconFlow",
+      "category": "aggregator",
+      "protocols": [
+        "openai_chat"
+      ],
+      "base_urls": {
+        "openai_chat": "https://api.siliconflow.cn/v1"
+      },
+      "icon_key": "siliconflow",
+      "brand_color": "#5B5BD6",
+      "website": "https://siliconflow.cn",
+      "api_key_url": "https://cloud.siliconflow.cn/account/ak",
+      "models_url": "https://api.siliconflow.cn/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://www.siliconflow.cn/pricing",
+          "label": "硅基流动模型价格",
+          "extract_hint": "提取模型单价、缓存价格与计费规则",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://www.siliconflow.cn/models",
+          "label": "硅基流动模型中心",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "deepseek-v4.1-flash",
+          "upstream": "deepseek-ai/DeepSeek-V4.1-Flash",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "siliconflow_balance",
+        "parser_version": 1,
+        "url": "https://api.siliconflow.cn/v1/user/info",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true,
+        "currency_hint": "CNY"
+      }
+    },
+    {
+      "preset_id": "openrouter",
+      "name": "OpenRouter",
+      "family": "OpenRouter",
+      "category": "aggregator",
+      "protocols": [
+        "openai_chat"
+      ],
+      "base_urls": {
+        "openai_chat": "https://openrouter.ai/api/v1"
+      },
+      "icon_key": "openrouter",
+      "brand_color": "#6C5CE7",
+      "website": "https://openrouter.ai",
+      "api_key_url": "https://openrouter.ai/keys",
+      "models_url": "https://openrouter.ai/api/v1/models",
+      "models_auth": "none",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://openrouter.ai/pricing",
+          "label": "OpenRouter 平台费与定价",
+          "extract_hint": "提取平台费、BYOK 费与模型价格规则",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "product",
+          "kind": "product",
+          "url": "https://openrouter.ai/docs/faq.md",
+          "label": "OpenRouter 计费说明",
+          "extract_hint": "提取充值、余额与产品计费说明",
+          "enabled_by_default": true,
+          "priority": 80
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://openrouter.ai/models",
+          "label": "OpenRouter 模型列表",
+          "extract_hint": "提取新增与下架模型",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "deepseek-v4.1-flash",
+          "upstream": "deepseek/deepseek-v4.1-flash-1214",
+          "context_window": 1048576,
+          "max_output_tokens": 393216,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "openrouter_credits",
+        "parser_version": 1,
+        "url": "https://openrouter.ai/api/v1/credits",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": false
+      }
+    },
+    {
+      "preset_id": "openai",
+      "name": "OpenAI",
+      "family": "OpenAI",
+      "category": "official",
+      "protocols": [
+        "openai_chat",
+        "openai_responses"
+      ],
+      "base_urls": {
+        "openai_chat": "https://api.openai.com/v1",
+        "openai_responses": "https://api.openai.com/v1"
+      },
+      "icon_key": "openai",
+      "brand_color": "#10A37F",
+      "website": "https://openai.com",
+      "api_key_url": "https://platform.openai.com/api-keys",
+      "models_url": "https://api.openai.com/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://openai.com/api/pricing/",
+          "label": "OpenAI API 定价",
+          "extract_hint": "提取模型单价、缓存与批处理价格",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://platform.openai.com/docs/models",
+          "label": "OpenAI 模型文档",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "gpt-6.3-astra",
+          "upstream": "gpt-6.3-astra",
+          "context_window": 1050000,
+          "max_output_tokens": 128000,
+          "input_modalities": [
+            "text",
+            "image",
+            "audio",
+            "file"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "requires_admin_key"
+      }
+    },
+    {
+      "preset_id": "anthropic",
+      "name": "Anthropic",
+      "family": "Anthropic",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.anthropic.com"
+      },
+      "icon_key": "anthropic",
+      "brand_color": "#D97757",
+      "website": "https://www.anthropic.com",
+      "api_key_url": "https://console.anthropic.com/settings/keys",
+      "models_url": "https://api.anthropic.com/v1/models",
+      "models_auth": "anthropic",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://www.anthropic.com/pricing",
+          "label": "Anthropic 定价",
+          "extract_hint": "提取模型单价、缓存写入与读取价格",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://docs.anthropic.com/en/docs/about-claude/models/overview",
+          "label": "Anthropic 模型文档",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "claude-sonnet",
+          "upstream": "claude-sonnet-5-5",
+          "context_window": 1000000,
+          "max_output_tokens": 128000,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "inference_key_not_accepted"
+      }
+    },
+    {
+      "preset_id": "zhipu",
+      "name": "智谱 标准 API",
+      "family": "智谱",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat",
+        "openai_responses"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://open.bigmodel.cn/api/anthropic",
+        "openai_chat": "https://open.bigmodel.cn/api/paas/v4",
+        "openai_responses": "https://open.bigmodel.cn/api/v1"
+      },
+      "icon_key": "zhipu",
+      "brand_color": "#3859FF",
+      "website": "https://open.bigmodel.cn",
+      "api_key_url": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+      "models_url": "https://open.bigmodel.cn/api/paas/v4/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://open.bigmodel.cn/pricing",
+          "label": "智谱定价",
+          "extract_hint": "提取 GLM 模型单价与计费规则",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "pricing-docs",
+          "kind": "product",
+          "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md",
+          "label": "智谱模型与价格文档",
+          "extract_hint": "提取模型清单、上下文与价格表",
+          "enabled_by_default": true,
+          "priority": 80
+        },
+        {
+          "source_id": "coding-plan",
+          "kind": "product",
+          "url": "https://docs.bigmodel.cn/cn/coding-plan/overview.md",
+          "label": "智谱 Coding Plan 产品说明",
+          "extract_hint": "提取套餐权益、额度窗口与超限规则",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "glm-5.4",
+          "upstream": "glm-5.4",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image",
+            "video",
+            "file"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "max"
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "zhipu_balance",
+        "parser_version": 1,
+        "url": "https://open.bigmodel.cn/api/biz/account/query-customer-account-report",
+        "auth": "raw_authorization",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true,
+        "currency_hint": "CNY"
+      }
+    },
+    {
+      "preset_id": "zhipu-coding",
+      "name": "智谱 Coding Plan",
+      "family": "智谱",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat",
+        "openai_responses"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://open.bigmodel.cn/api/anthropic",
+        "openai_chat": "https://open.bigmodel.cn/api/coding/paas/v4",
+        "openai_responses": "https://open.bigmodel.cn/api/v1"
+      },
+      "icon_key": "zhipu",
+      "brand_color": "#3859FF",
+      "website": "https://open.bigmodel.cn",
+      "api_key_url": "https://bigmodel.cn/coding-plan/personal/overview",
+      "models_url": "https://open.bigmodel.cn/api/coding/paas/v4/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price-docs",
+          "kind": "price",
+          "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md",
+          "label": "智谱模型价格文档",
+          "extract_hint": "提取模型单价与用量系数",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "credits-pack",
+          "kind": "product",
+          "url": "https://docs.bigmodel.cn/cn/coding-plan/credits-pack",
+          "label": "智谱 Coding Plan 积分包",
+          "extract_hint": "提取加油包档位、有效期、购买限制与豁免规则",
+          "enabled_by_default": true,
+          "priority": 80
+        },
+        {
+          "source_id": "team",
+          "kind": "product",
+          "url": "https://docs.bigmodel.cn/cn/coding-plan/team.md",
+          "label": "智谱 Coding Plan 团队版",
+          "extract_hint": "提取团队档位、成员上限与超限折扣",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "glm-5.4",
+          "upstream": "glm-5.4",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image",
+            "video",
+            "file"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "max"
+        },
+        {
+          "client": "glm-5.3-flash",
+          "upstream": "glm-5.3-flash",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "zhipu_coding_quota",
+        "parser_version": 1,
+        "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
+        "auth": "raw_authorization",
+        "headers": {
+          "content-type": "application/json",
+          "accept-language": "en-US,en"
+        },
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true
+      }
+    },
+    {
+      "preset_id": "moonshot",
+      "name": "Moonshot (Kimi)",
+      "family": "Moonshot",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.moonshot.cn/anthropic",
+        "openai_chat": "https://api.moonshot.cn/v1"
+      },
+      "icon_key": "moonshot",
+      "brand_color": "#1F1F1F",
+      "website": "https://platform.moonshot.cn",
+      "api_key_url": "https://platform.moonshot.cn/console/api-keys",
+      "models_url": "https://api.moonshot.cn/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://platform.kimi.com/docs/pricing/chat",
+          "label": "Kimi 模型定价",
+          "extract_hint": "提取 Kimi 模型输入输出与缓存价格",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "product-plans",
+          "kind": "product",
+          "url": "https://platform.kimi.com/docs/guide/product-plans",
+          "label": "Kimi 产品与套餐说明",
+          "extract_hint": "提取 Kimi Code 套餐、额度与超限规则",
+          "enabled_by_default": true,
+          "priority": 80
+        },
+        {
+          "source_id": "kimi-code",
+          "kind": "product",
+          "url": "https://www.kimi.ai/zh-hans/help/kimi-code/benefits",
+          "label": "Kimi Code 权益说明",
+          "extract_hint": "提取订阅权益与积分说明",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "kimi-k3.1-pro",
+          "upstream": "kimi-k3.1-pro",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "moonshot_balance",
+        "parser_version": 1,
+        "url": "https://api.moonshot.cn/v1/users/me/balance",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true,
+        "currency_hint": "CNY"
+      }
+    },
+    {
+      "preset_id": "kimi-coding",
+      "name": "Kimi Coding Plan",
+      "family": "Moonshot",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat",
+        "openai_responses"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.kimi.com/coding",
+        "openai_chat": "https://api.kimi.com/coding/v1",
+        "openai_responses": "https://api.kimi.com/coding/v1"
+      },
+      "icon_key": "moonshot",
+      "brand_color": "#1F1F1F",
+      "website": "https://www.kimi.com/code/",
+      "api_key_url": "https://www.kimi.com/code/console",
+      "models_url": "https://api.kimi.com/coding/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "membership-docs",
+          "kind": "product",
+          "url": "https://www.kimi.com/code/docs/en/kimi-code/membership.html",
+          "label": "Kimi Code 会员权益与额度",
+          "extract_hint": "提取 Kimi Code 套餐档位、额度窗口、Extra Usage 与超限规则",
+          "enabled_by_default": true,
+          "priority": 90
+        },
+        {
+          "source_id": "models-docs",
+          "kind": "model",
+          "url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "label": "Kimi Code 模型与协议地址",
+          "extract_hint": "提取 Kimi Code 模型 ID、上下文、思考档位与协议地址",
+          "enabled_by_default": true,
+          "priority": 80
+        }
+      ],
+      "default_models": [
+        {
+          "client": "kimi-k3.1-pro",
+          "upstream": "k3.1-pro",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "k3.2-flash",
+          "upstream": "k3.2-flash",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "kimi-k3.1-pro-highspeed",
+          "upstream": "k3.1-pro-highspeed",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "k3",
+          "upstream": "k3",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "k3-256k",
+          "upstream": "k3-256k",
+          "context_window": 262144,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "kimi-for-coding",
+          "upstream": "kimi-for-coding",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "max"
+        },
+        {
+          "client": "kimi-for-coding-highspeed",
+          "upstream": "kimi-for-coding-highspeed",
+          "context_window": 262144,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "kimi_coding_quota",
+        "parser_version": 1,
+        "url": "https://api.kimi.com/coding/v1/usages",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true
+      }
+    },
+    {
+      "preset_id": "minimax",
+      "name": "MiniMax",
+      "family": "MiniMax",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.minimax.io/anthropic",
+        "openai_chat": "https://api.minimax.io/v1"
+      },
+      "icon_key": "minimax",
+      "brand_color": "#FF4D2A",
+      "website": "https://platform.minimax.io",
+      "api_key_url": "https://platform.minimax.io",
+      "models_url": "https://api.minimax.io/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://platform.minimax.io/docs/pricing/overview",
+          "label": "MiniMax 模型定价",
+          "extract_hint": "提取 MiniMax 模型输入、输出与缓存价格",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://platform.minimax.io/docs/guides/models-intro",
+          "label": "MiniMax 模型文档",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "MiniMax-M4",
+          "upstream": "MiniMax-M4",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "effort_default": "max"
+        },
+        {
+          "client": "MiniMax-M3.1-Flash",
+          "upstream": "MiniMax-M3.1-Flash",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "no_public_api"
+      }
+    },
+    {
+      "preset_id": "minimax-coding",
+      "name": "MiniMax M Plan",
+      "family": "MiniMax",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.minimax.io/anthropic",
+        "openai_chat": "https://api.minimax.io/v1"
+      },
+      "icon_key": "minimax",
+      "brand_color": "#FF4D2A",
+      "website": "https://www.minimax.io/m-plan",
+      "api_key_url": "https://platform.minimax.io/subscribe/coding-plan",
+      "models_url": "https://api.minimax.io/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "m-plan-faq",
+          "kind": "product",
+          "url": "https://platform.minimax.io/docs/m-plan/faq.md",
+          "label": "MiniMax M Plan 常见问题",
+          "extract_hint": "提取 M Plan 档位、额度窗口、Credits 与密钥隔离规则",
+          "enabled_by_default": true,
+          "priority": 90
+        },
+        {
+          "source_id": "m-plan",
+          "kind": "price",
+          "url": "https://www.minimax.io/m-plan",
+          "label": "MiniMax M Plan 套餐页",
+          "extract_hint": "提取 M Plan 档位价格与模型额度分组",
+          "enabled_by_default": true,
+          "priority": 100
+        }
+      ],
+      "default_models": [
+        {
+          "client": "MiniMax-M4",
+          "upstream": "MiniMax-M4",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "effort_default": "max"
+        },
+        {
+          "client": "MiniMax-M3.1-Flash",
+          "upstream": "MiniMax-M3.1-Flash",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "minimax_coding_quota",
+        "parser_version": 1,
+        "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true
+      }
+    },
+    {
+      "preset_id": "custom",
+      "name": "自定义",
+      "family": null,
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat",
+        "openai_responses"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://",
+        "openai_chat": "https://",
+        "openai_responses": "https://"
+      },
+      "icon_key": "custom",
+      "brand_color": "#8A8F98",
+      "website": null,
+      "api_key_url": null,
+      "default_models": [],
+      "balance": {
+        "status": "unsupported",
+        "reason": "custom_required"
+      }
+    }
+  ]
+}

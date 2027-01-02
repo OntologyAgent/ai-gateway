@@ -287,3 +287,121 @@ async fn presets_expose_data_sources_with_priority() {
     );
     assert_eq!(sources[0]["kind"], "price");
 }
+
+/// #549：`/admin/presets` 返回 15 个内置模板，含相邻的两条 MiniMax 模板
+/// （`minimax-cn` 国内版在前、`minimax` 国际版紧随），关键字段与随二进制模板 JSON 一致。
+#[tokio::test]
+async fn presets_expose_minimax_cn_and_international_names() {
+    let (_up, base) = mock_upstream().await;
+    let admin = random_token();
+    let gw = spawn_gateway(&base, &[("GATEWAY_ADMIN_TOKEN", admin.as_str())]).await;
+    let (status, body, _) = get(&gw, Some(&admin), "/admin/presets").await;
+    assert_eq!(status, 200);
+    let presets = body["presets"].as_array().expect("presets 数组");
+    // 15 为 #549 设计定稿契约值（docs/design/549-MiniMax国内版模板.md：14 个既有 + minimax-cn）。
+    assert_eq!(presets.len(), 15, "内置模板应为 15 个");
+    let ids: Vec<&str> = presets
+        .iter()
+        .map(|preset| preset["preset_id"].as_str().expect("preset_id"))
+        .collect();
+    let cn = ids
+        .iter()
+        .position(|id| *id == "minimax-cn")
+        .expect("缺 minimax-cn");
+    let intl = ids
+        .iter()
+        .position(|id| *id == "minimax")
+        .expect("缺 minimax");
+    assert_eq!(cn + 1, intl, "minimax-cn 紧邻在 minimax 之前：{ids:?}");
+
+    // 接口返回与随二进制模板 JSON 一致（按关键字段对照，避免序列化补齐可选字段空值）。
+    let catalog: Value =
+        serde_json::from_str(include_str!("../provider-presets.json")).expect("模板 JSON 合法");
+    let catalog_presets = catalog["presets"].as_array().expect("catalog presets");
+    for id in ["minimax-cn", "minimax"] {
+        let from_api = presets
+            .iter()
+            .find(|preset| preset["preset_id"] == id)
+            .unwrap_or_else(|| panic!("接口缺 {id}"));
+        let from_json = catalog_presets
+            .iter()
+            .find(|preset| preset["preset_id"] == id)
+            .unwrap_or_else(|| panic!("JSON 缺 {id}"));
+        for field in [
+            "preset_id",
+            "name",
+            "family",
+            "category",
+            "protocols",
+            "base_urls",
+            "icon_key",
+            "brand_color",
+            "website",
+            "api_key_url",
+            "models_url",
+            "models_auth",
+        ] {
+            assert_eq!(
+                from_api[field], from_json[field],
+                "{id}.{field} 应与模板 JSON 一致"
+            );
+        }
+        // 序列化会给 balance 补默认 `experimental: false`，按语义比较状态与原因。
+        assert_eq!(
+            from_api["balance"]["status"], from_json["balance"]["status"],
+            "{id}.balance.status 应与模板 JSON 一致"
+        );
+        assert_eq!(
+            from_api["balance"]["reason"], from_json["balance"]["reason"],
+            "{id}.balance.reason 应与模板 JSON 一致"
+        );
+        let api_models: Vec<&str> = from_api["default_models"]
+            .as_array()
+            .expect("default_models")
+            .iter()
+            .map(|model| model["client"].as_str().expect("client"))
+            .collect();
+        let json_models: Vec<&str> = from_json["default_models"]
+            .as_array()
+            .expect("default_models")
+            .iter()
+            .map(|model| model["client"].as_str().expect("client"))
+            .collect();
+        assert_eq!(api_models, json_models, "{id} 推荐模型与模板 JSON 一致");
+    }
+
+    let cn_preset = presets
+        .iter()
+        .find(|preset| preset["preset_id"] == "minimax-cn")
+        .unwrap();
+    assert_eq!(cn_preset["name"], "MiniMax 国内版");
+    assert_eq!(
+        cn_preset["base_urls"]["openai_chat"],
+        "https://api.minimax.cn/v1"
+    );
+    assert_eq!(
+        cn_preset["base_urls"]["anthropic_messages"],
+        "https://api.minimax.cn/anthropic"
+    );
+    assert_eq!(cn_preset["models_url"], "https://api.minimax.cn/v1/models");
+    assert_eq!(cn_preset["website"], "https://platform.minimax.cn");
+    assert_eq!(cn_preset["api_key_url"], "https://platform.minimax.cn");
+    assert_eq!(cn_preset["balance"]["status"], "unsupported");
+    assert_eq!(cn_preset["balance"]["reason"], "no_public_api");
+
+    let intl_preset = presets
+        .iter()
+        .find(|preset| preset["preset_id"] == "minimax")
+        .unwrap();
+    assert_eq!(intl_preset["name"], "MiniMax 国际版");
+    assert_eq!(
+        intl_preset["base_urls"]["openai_chat"],
+        "https://api.minimax.io/v1"
+    );
+    assert_eq!(
+        intl_preset["models_url"],
+        "https://api.minimax.io/v1/models"
+    );
+    assert_eq!(intl_preset["website"], "https://platform.minimax.io");
+    assert_eq!(intl_preset["api_key_url"], "https://platform.minimax.io");
+}

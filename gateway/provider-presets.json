@@ -865,8 +865,94 @@
       }
     },
     {
+      "preset_id": "minimax-cn",
+      "name": "MiniMax 国内版",
+      "family": "MiniMax",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.minimax.cn/anthropic",
+        "openai_chat": "https://api.minimax.cn/v1"
+      },
+      "icon_key": "minimax",
+      "brand_color": "#FF4D2A",
+      "website": "https://platform.minimax.cn",
+      "api_key_url": "https://platform.minimax.cn",
+      "models_url": "https://api.minimax.cn/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://platform.minimax.cn/docs/pricing/overview",
+          "label": "MiniMax 模型定价",
+          "extract_hint": "提取 MiniMax 模型输入、输出与缓存价格",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://platform.minimax.cn/docs/api-reference/text-openai-api",
+          "label": "MiniMax 模型文档",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
+      "default_models": [
+        {
+          "client": "MiniMax-M4",
+          "upstream": "MiniMax-M4",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "effort_default": "max"
+        },
+        {
+          "client": "MiniMax-M4-Highspeed",
+          "upstream": "MiniMax-M4-Highspeed"
+        },
+        {
+          "client": "MiniMax-M3.1-Flash",
+          "upstream": "MiniMax-M3.1-Flash",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        },
+        {
+          "client": "MiniMax-M3",
+          "upstream": "MiniMax-M3"
+        },
+        {
+          "client": "DeepSeek-Flash",
+          "upstream": "DeepSeek-Flash"
+        }
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "no_public_api"
+      }
+    },
+    {
       "preset_id": "minimax",
-      "name": "MiniMax",
+      "name": "MiniMax 国际版",
       "family": "MiniMax",
       "category": "official",
       "protocols": [

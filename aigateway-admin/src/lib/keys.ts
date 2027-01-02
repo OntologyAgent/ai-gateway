@@ -306,6 +306,29 @@ export function allowedModelsListText(models: string[] | null | undefined): stri
   return "模型限制：" + (models ?? []).join(",");
 }
 
+/** 按密钥行推断到期能力：后端缺可选列时省略 expires_at 键，带键（含 null=永不过期）即支持；无行数据时未知。 */
+export function inferExpirySupportedFromKeys(
+  rows: Pick<VirtualKey, "expires_at">[] | null | undefined,
+): boolean | null {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return rows.some((row) => row && row.expires_at !== undefined);
+}
+
+/** 到期能力判定：探测明确成功时以网关报告为准；探测被拒/失败（如绑定角色无 system.read）时不误报缺列，回退按密钥行推断。 */
+export function resolveExpirySupported(
+  schemaState:
+    | { kind?: string; info?: { keys?: { gateway_sees?: Record<string, boolean> } } }
+    | null
+    | undefined,
+  rows: Pick<VirtualKey, "expires_at">[] | null | undefined,
+): boolean | null {
+  if (schemaState?.kind === "ok") {
+    const seen = schemaState.info?.keys?.gateway_sees?.expires_at;
+    if (typeof seen === "boolean") return seen;
+  }
+  return inferExpirySupportedFromKeys(rows);
+}
+
 /** 签发操作：不带编号（网关从变更号推出来）。留空的项不带键。 */
 
 export function keyCreateOp(input: {

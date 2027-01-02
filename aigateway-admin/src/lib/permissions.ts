@@ -304,20 +304,86 @@ export function keyFormGrantTypes(permissions: Permissions): string[] {
   return [];
 }
 
-/** 签发表单团队选项：平台超管与组织管理员全部；绑定团队管理员限 managedTeamIds。 */
-export function keyFormTeamOptions<T extends { id: string }>(permissions: Permissions, teams: T[]): T[] {
+/** 归属类型收敛：始终落在当前账号允许的归属类型内；不在允许集合取第一个允许类型，允许集合为空返回 null。 */
+export function resolveKeyFormGrantType(permissions: Permissions, requested?: string | null): string | null {
+  const allowed = keyFormGrantTypes(permissions);
+  if (allowed.length === 0) return null;
+  if (requested && allowed.includes(requested)) return requested;
+  return allowed[0];
+}
+
+/** 签发表单团队选项：平台超管全部；组织管理员限所属组织在管理组织内或 id 在管理团队内；绑定团队管理员限 managedTeamIds。 */
+export function keyFormTeamOptions<T extends { id: string; organization_id?: string | null }>(
+  permissions: Permissions,
+  teams: T[],
+): T[] {
   if (!permissions.actions.includes("key.write")) return [];
-  if (
-    permissions.role === "platform_admin" ||
-    (permissions.role === "org_admin" && (permissions.adminOrgIds ?? []).length > 0)
-  ) {
-    return teams;
+  if (permissions.role === "platform_admin") return teams;
+  if (permissions.role === "org_admin") {
+    const adminOrgIds = permissions.adminOrgIds ?? [];
+    const managedTeamIds = permissions.managedTeamIds ?? [];
+    return teams.filter(
+      (team) =>
+        (Boolean(team.organization_id) && adminOrgIds.includes(String(team.organization_id))) ||
+        managedTeamIds.includes(team.id),
+    );
   }
   if (permissions.role === "org_member" || permissions.role === "internal_member") {
     const managedTeamIds = permissions.managedTeamIds ?? [];
     return teams.filter((team) => managedTeamIds.includes(team.id));
   }
   return [];
+}
+
+/** 签发表单用户选项：个人只列可见且启用管理组织内成员；团队成员只列 keyFormTeams 及其中成员；服务账号/Agent 无用户字段。 */
+export function keyFormUserOptions<
+  U extends { id: string; enabled: boolean | number; org_ids: string[]; team_ids: string[] },
+  T extends { id: string; organization_id?: string | null },
+  O extends { id: string; enabled?: boolean | number },
+>(permissions: Permissions, grantType: string, users: U[], teams: T[], orgs: O[]): U[] {
+  if (!permissions.actions.includes("key.write")) return [];
+  if (grantType === "personal") {
+    const allowedOrgIds = new Set(keyFormOrgOptions(permissions, orgs).map((org) => org.id));
+    if (allowedOrgIds.size === 0) return [];
+    return users.filter(
+      (user) => enabledFlag(user.enabled) && user.org_ids.some((orgId) => allowedOrgIds.has(orgId)),
+    );
+  }
+  if (grantType === "team_member") {
+    const teamIds = new Set(keyFormTeamOptions(permissions, teams).map((team) => team.id));
+    if (teamIds.size === 0) return [];
+    return users.filter(
+      (user) => enabledFlag(user.enabled) && user.team_ids.some((teamId) => teamIds.has(teamId)),
+    );
+  }
+  return [];
+}
+
+/** 签发表单个人/Agent 与独立团队所属组织选项：平台超管与组织管理员取管理范围内启用组织，其余角色空集合失败关闭。 */
+export function keyFormOrgOptions<T extends { id: string; enabled?: boolean | number }>(
+  permissions: Permissions,
+  orgs: T[],
+): T[] {
+  if (!permissions.actions.includes("key.write")) return [];
+  const enabledOrgs = orgs.filter((org) => enabledFlag(org.enabled));
+  if (permissions.role === "platform_admin") return enabledOrgs;
+  if (permissions.role !== "org_admin") return [];
+  const adminOrgIds = permissions.adminOrgIds ?? [];
+  return enabledOrgs.filter((org) => adminOrgIds.includes(org.id));
+}
+
+/** 签发表单团队所属组织选项：团队已归属组织时始终展示该组织只读项；独立团队沿用可见启用组织选项。 */
+export function keyFormTeamOrgOptions<T extends { id: string; enabled?: boolean | number }>(
+  permissions: Permissions,
+  orgs: T[],
+  teamOrgId: string | null | undefined,
+): (T & { readonly: boolean })[] {
+  if (teamOrgId) {
+    const found = orgs.find((org) => org.id === teamOrgId);
+    const base = found ?? ({ id: teamOrgId } as T);
+    return [{ ...base, readonly: true }];
+  }
+  return keyFormOrgOptions(permissions, orgs).map((org) => ({ ...org, readonly: false }));
 }
 
 /** 组织选项按写范围限定：平台超管与组织管理员取 adminOrgIds，其余角色空集合失败关闭。 */

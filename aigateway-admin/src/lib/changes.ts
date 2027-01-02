@@ -232,6 +232,18 @@ async function call(path: string, init?: RequestInit) {
 }
 
 function errorOf(res: Response, body: Record<string, unknown>): string {
+  return errorTextOf(res, body);
+}
+
+/** 统一错误文案：message（接口可读中文原因）优先，其次 detail，再次 error，最后 HTTP 状态码；支持 (body, status) 与 (res, body) 两种调用。 */
+export function errorTextOf(body: unknown, status: number): string;
+export function errorTextOf(res: Response, body: Record<string, unknown>): string;
+export function errorTextOf(first: unknown, second: unknown): string {
+  const isResponse = typeof Response !== "undefined" && first instanceof Response;
+  const res: { status: number } = isResponse ? (first as Response) : { status: typeof second === "number" ? second : 0 };
+  const body = ((isResponse ? second : first) ?? {}) as Record<string, unknown>;
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  if (message) return message;
   const detail = body.detail;
   if (typeof detail === "string" && detail) return detail;
   if (typeof body.error === "string") return body.error;
@@ -297,6 +309,8 @@ export async function applyChange(changeToken: string, onSecret?: (secret: strin
     body: JSON.stringify({ change_token: changeToken }),
   });
   if (res.status >= 500) throw new Error(errorOf(res, body));
+  // 非报告失败（403 权限/范围拒绝、二次验证失败等）没有 exit_code：把可读原因补进 detail 供确认框展示
+  if (!res.ok && typeof body.exit_code !== "number") body.detail = errorTextOf(body, res.status);
   if (typeof body.secret === "string" && body.secret) {
     const secret = body.secret;
     delete body.secret;

@@ -597,6 +597,11 @@ class ScopedWriteScopeTests(GovernanceTestBase):
             INSERT INTO teams VALUES ('tm-b','t1','org-b','团队 B',NULL,NULL,1);
             INSERT INTO projects VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1);
             INSERT INTO projects VALUES ('p-b','t1','tm-b',NULL,'项目 B',NULL,1);
+            -- #101 Q2：用户目标前置校验要求目标用户在所选组织有成员关系记录；补 u1 与 org-a 成员关系，保持本用例只验证范围守卫。
+            INSERT OR IGNORE INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status)
+                VALUES ('u1','t1','internal','u1','u1','u1',1,'active');
+            INSERT OR IGNORE INTO organization_memberships (user_id, organization_id, user_role, enabled)
+                VALUES ('u1','org-a','org_member',1);
             INSERT OR IGNORE INTO dictionary_entries VALUES ('project','p-a','t1','项目 A',1);
             CREATE TABLE IF NOT EXISTS virtual_keys (
                 id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,

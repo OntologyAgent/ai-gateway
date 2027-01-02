@@ -74,7 +74,7 @@ export function ProviderDetail() {
   const canWriteConfig = can("config.write");
   const canProbe = can("probe.run");
   const canReadBalance = canReadProviderBalance(can);
-  const [pricingDrafts, setPricingDrafts] = useState<PricingDraft[]>([]);
+  const [loadedDrafts, setLoadedDrafts] = useState<{ key: string; list: PricingDraft[] }>({ key: "", list: [] });
   const [draftSheetOpen, setDraftSheetOpen] = useState(false);
   const [draftSheetDrafts, setDraftSheetDrafts] = useState<PricingDraft[]>([]);
   const [lineDraftQuery, setLineDraftQuery] = useState<DraftQueryState | null>(null);
@@ -83,9 +83,7 @@ export function ProviderDetail() {
   const { state } = useGatewayStatus();
   const snapshot = state?.kind === "ok" ? state.snapshot : null;
 
-  const load = useCallback(() => {
-    setLoading(true);
-    setProbes({});
+  const fetchData = useCallback(() => {
     Promise.all([fetchProviders(), fetchEndpoints(), fetchPresets()])
       .then(([providerList, endpointPayload, presets]) => {
         setProviders(providerList);
@@ -103,9 +101,15 @@ export function ProviderDetail() {
       .catch(() => undefined);
   }, []);
 
+  const load = useCallback(() => {
+    setLoading(true);
+    setProbes({});
+    fetchData();
+  }, [fetchData]);
+
   useEffect(() => {
-    load();
-  }, [load]);
+    fetchData();
+  }, [fetchData]);
 
   const presets = presetsState.kind === "ok" ? presetsState.presets : [];
   const provider = providers.find((item) => item.id === id) ?? null;
@@ -124,27 +128,26 @@ export function ProviderDetail() {
   const credentialDiagnostic = skippedDiagnostic(snapshot?.diagnostics, own);
   const modelNames = useMemo(() => [...new Set(own.map((endpoint) => endpoint.model_name))], [own]);
   const modelsKey = modelNames.join("|");
+  const draftsKey = canReadPricing && provider?.id && modelNames.length > 0 ? provider.id + "|" + modelsKey : "";
+  const pricingDrafts = draftsKey && loadedDrafts.key === draftsKey ? loadedDrafts.list : [];
   // 登记库有没有展示列：与 Upstreams 页同一口径（本页没有线路时先当它在，真不在由预览阶段指名缺列）。
   const endpointDisplayColumns = own.length === 0 || own.some((row) => row.input_modalities !== undefined);
 
   // 接入方详情页入口（WP5D-1）：按名下线路的模型查询匹配到的官方计价草案；没有匹配时不显示入口
   useEffect(() => {
-    if (!canReadPricing || !provider?.id || modelNames.length === 0) {
-      setPricingDrafts([]);
-      return;
-    }
+    if (!draftsKey || !provider?.id) return;
     let cancelled = false;
     fetchDraftsForProvider(provider.id, modelNames)
       .then((list) => {
-        if (!cancelled) setPricingDrafts(list);
+        if (!cancelled) setLoadedDrafts({ key: draftsKey, list });
       })
       .catch(() => {
-        if (!cancelled) setPricingDrafts([]);
+        if (!cancelled) setLoadedDrafts({ key: draftsKey, list: [] });
       });
     return () => {
       cancelled = true;
     };
-  }, [canReadPricing, provider?.id, modelsKey]);
+  }, [draftsKey]);
 
   const runProbe = async (endpoint: Endpoint) => {
     setProbes((prev) => ({ ...prev, [endpoint.id]: { state: "loading" } }));
@@ -514,9 +517,9 @@ export function ProviderDetail() {
         drafts={draftSheetDrafts}
         onApplied={() => {
           load();
-          if (provider && modelNames.length > 0) {
+          if (draftsKey) {
             fetchDraftsForProvider(provider.id, modelNames)
-              .then((list) => setPricingDrafts(list))
+              .then((list) => setLoadedDrafts({ key: draftsKey, list }))
               .catch(() => undefined);
           }
         }}

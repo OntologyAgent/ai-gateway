@@ -1038,20 +1038,39 @@ class KeyRotationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.apply_docs), 1, "重放不得二次调用网关应用")
 
     async def test_ac1_forbidden_states_entry_blocked_and_direct_submit_follows_existing_rules(self) -> None:
-        # 直接提交绕过入口：两条既有 op 按各自规则校验，状态拦截在入口/预填充层。
+        # 直接提交绕过入口：轮换组合（key.create + key.set_expiry）由 #209 共用轮换前置按旧密钥状态拒绝，
+        # 逐字原因与对话预填一致、零变化、不签令牌、不调用网关、不写审计（原「两条 op 各自放行」旧断言同步）。
         until = _utc(timedelta(hours=72))
+        before_direct = self._snapshot()
+        audit_before_direct = len(self._audit_rows())
+        self.run_admin_calls.clear()
+        expected_reasons = {
+            "k-expired": "这把密钥已经过期（%s），不能轮换" % self.past,
+            "k-revoked": "这把密钥已停用或吊销，不能轮换",
+            "k-blocked": "这把密钥已被临时封禁，解封后才能轮换",
+        }
         for key_id in ("k-expired", "k-revoked", "k-blocked"):
             with self.subTest(direct_submit=key_id):
+                proposed = chat_write.propose("key_rotate", {"id": key_id})
+                self.assertFalse(proposed.get("ok"), proposed)
+                self.assertEqual(proposed.get("error"), expected_reasons[key_id], "原因与对话预填一字不差")
                 planned = await self._plan(self._rotate_ops(key_id, until))
-                self.assertEqual(planned.status_code, 200, planned.text)
+                self.assertEqual(planned.status_code, 422, planned.text)
                 body = planned.json()
-                self.assertTrue(body["report"]["ok"], body)
                 self.assertEqual(
-                    [change["op"] for change in body["report"]["changes"]],
-                    ["key.create", "key.set_expiry"],
-                    "key.set_expiry 既有规则不按旧密钥状态拒绝，入口由页面/预填充拦截",
+                    body,
+                    {
+                        "error": "change_document_rejected",
+                        "detail": expected_reasons[key_id],
+                        "exit_code": 2,
+                    },
+                    "直接提交非 active 旧密钥由前置按状态拒绝，原因与对话预填一字不差",
                 )
-                self.assertTrue(body["change_token"])
+                self.assertIsNone(body.get("change_token"), "被拒计划不得签发确认令牌")
+                self.assertEqual(main._plans, {}, "被拒计划不得写入计划表")
+                self.assertEqual(self.run_admin_calls, [], "前置拒绝不得调用网关")
+                self.assertEqual(self._snapshot(), before_direct, "被拒轮换零变化")
+                self.assertEqual(len(self._audit_rows()), audit_before_direct, "前置拒绝不写审计")
         # 清理计划表，避免影响后续零变化断言。
         main._plans.clear()
 

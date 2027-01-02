@@ -525,6 +525,11 @@ def _check_ops_permission(ctx: dict, ops: object) -> JSONResponse | None:
                 return problem
             continue
         return main._forbidden(action, reason=decision.reason)
+    from server.core import key_rotation
+
+    problem = key_rotation.rotation_precheck(main, ctx, ops, role)
+    if problem is not None:
+        return problem
     if role in BOUND_SCOPE_ROLES:
         problem = _scope_problem(main, ctx, ops, role)
         if problem is not None:

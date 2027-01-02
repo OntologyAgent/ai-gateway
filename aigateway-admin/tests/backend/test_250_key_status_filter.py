@@ -1182,7 +1182,8 @@ class KeyStatusDetailAndRecovery250Tests(KeyStatusFilter250Base):
         prefix_to_id = {PREFIX_SENTINEL + kid: kid for kid in self.expected_status}
         status_cells = {}
         for row in table["rows"]:
-            key_id = prefix_to_id.get(str(row[0]))
+            # #247：密钥列合并别名后为「前缀…（别名）」/「前缀…」，按省略号前的前缀匹配。
+            key_id = prefix_to_id.get(str(row[0]).split("…", 1)[0])
             if key_id:
                 status_cells[key_id] = str(row[status_idx])
         for key_id, text in status_cells.items():

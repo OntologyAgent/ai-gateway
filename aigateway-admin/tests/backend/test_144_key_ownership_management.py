@@ -811,7 +811,8 @@ class KeyOwnershipReadTests(Ownership144Base):
             table = next(block for block in blocks if block.get("component") == "Table")
             columns = table["columns"]
             self.assertIn("近况", columns)
-            by_key = {item[0]: item for item in table["rows"]}
+            # #247：密钥列合并别名后为「前缀…（别名）」/「前缀…」，按省略号前的前缀定位行（语义不变）。
+            by_key = {str(item[0]).split("…", 1)[0]: item for item in table["rows"]}
             recent = by_key["agw-144-mem"][columns.index("近况")]
             self.assertEqual(recent, "算不出来")
 
@@ -905,11 +906,17 @@ class KeyOwnershipReadTests(Ownership144Base):
         blocks, diag = chat_a2ui.blocks_for_tool("list_keys", tool, "p")
         self.assertEqual(diag, [])
         table = next(block for block in blocks if block.get("component") == "Table")
-        self.assertEqual(table["columns"], ["密钥", "归属类型与对象", "状态", "近况", "到期", "默认归属"])
+        # #247 已审设计（C-1/C-12）：列顺序 密钥、归属类型与对象、状态、近况、创建时间、到期、默认归属、备注；
+        # 保留「无旧主体/组织列」与近况/到期语义断言。
+        self.assertEqual(
+            table["columns"],
+            ["密钥", "归属类型与对象", "状态", "近况", "创建时间", "到期", "默认归属", "备注"],
+        )
         self.assertNotIn("主体", table["columns"])
         self.assertNotIn("组织", table["columns"])
         columns = table["columns"]
-        by_key = {item[0]: item for item in table["rows"]}
+        # 密钥列前缀…（别名）/前缀…：按省略号前的前缀定位行。
+        by_key = {str(item[0]).split("…", 1)[0]: item for item in table["rows"]}
         sa_row = by_key["agw-144-sa-a"]
         self.assertIn("服务账号（无持有人）", sa_row[columns.index("归属类型与对象")])
         self.assertEqual(sa_row[columns.index("状态")], "启用中")

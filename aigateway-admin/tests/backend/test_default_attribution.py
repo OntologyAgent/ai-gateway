@@ -189,13 +189,16 @@ class DefaultAttributionReadTests(unittest.TestCase):
         table = blocks[0]
         headers = table["columns"]
         self.assertIn("默认归属", headers, "对话密钥表应补「默认归属」列")
-        self.assertEqual(headers[-1], "默认归属", "「默认归属」列应在既有归属列之后、排在末尾")
-        for marker in ("密钥", "状态", "到期"):
+        # #247（C-1/C-12）：备注列终列后，默认归属仍排在其前（既有归属列之后）。
+        self.assertEqual(headers[-2], "默认归属", "「默认归属」列应在既有归属列之后、备注列之前")
+        self.assertEqual(headers[-1], "备注", "「备注」列为末列")
+        for marker in ("密钥", "状态", "到期", "创建时间"):
             self.assertIn(marker, headers)
         if "归属类型" in headers:
             self.assertLess(headers.index("归属类型"), headers.index("默认归属"))
         default_index = headers.index("默认归属")
-        by_prefix = {row[0]: row for row in table["rows"]}
+        # #247：密钥列合并别名后为「前缀…（别名）」/「前缀…」，按省略号前的前缀定位行。
+        by_prefix = {str(row[0]).split("…", 1)[0]: row for row in table["rows"]}
         self.assertEqual(by_prefix["agw-full"][default_index], "项目 p1 · 应用 app1 · 工具 tool1")
         self.assertEqual(by_prefix["agw-none"][default_index], "—", "三项都没有时显示「—」")
         partial = by_prefix["agw-part"][default_index]

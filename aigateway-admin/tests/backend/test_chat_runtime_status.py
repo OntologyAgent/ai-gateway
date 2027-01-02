@@ -803,17 +803,21 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
             block_text = json.dumps(blocks, ensure_ascii=False)
             self.assertNotIn(HASH_SENTINEL_PREFIX, block_text)
             headers = blocks[0]["columns"]
-            # main #144 表头定位 + #98 默认归属末列（合并后 6 列：main 五列 + 末尾「默认归属」）。
+            # main #144 表头定位 + #98「默认归属」+ #247（C-1/C-12）新列「创建时间、备注」：
+            # 默认归属仍在归属/到期之后，备注为末列。
             self.assertIn("默认归属", headers, "对话密钥表应补「默认归属」列")
-            self.assertEqual(headers[-1], "默认归属", "「默认归属」列应排在既有归属列之后（末尾）")
-            for marker in ("密钥", "状态", "到期"):
+            self.assertEqual(headers[-2], "默认归属", "「默认归属」列排在既有归属列之后、备注列之前")
+            self.assertEqual(headers[-1], "备注", "「备注」列为末列")
+            for marker in ("密钥", "状态", "到期", "创建时间"):
                 self.assertIn(marker, headers)
             if "归属类型与对象" in headers:
                 self.assertLess(headers.index("归属类型与对象"), headers.index("默认归属"))
+            self.assertLess(headers.index("创建时间"), headers.index("到期"), "创建时间在到期之前")
             status_col = headers.index("状态")
             expiry_col = headers.index("到期")
             default_index = headers.index("默认归属")
-            rows_by_key = {row[0]: row for row in blocks[0]["rows"]}
+            # #247：密钥列合并别名后为「前缀…（别名）」/「前缀…」，按省略号前的前缀定位行。
+            rows_by_key = {str(row[0]).split("…", 1)[0]: row for row in blocks[0]["rows"]}
             self.assertEqual(rows_by_key["agw-exp"][status_col], "已过期")
             self.assertEqual(rows_by_key["agw-soo"][expiry_col], SOON)
             self.assertEqual(rows_by_key["agw-rev"][status_col], "已吊销")

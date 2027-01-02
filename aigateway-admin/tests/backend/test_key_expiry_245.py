@@ -622,7 +622,8 @@ class KeyExpiryBackendTests(unittest.IsolatedAsyncioTestCase):
         columns = table["columns"]
         status_col = columns.index("状态")
         expiry_col = columns.index("到期")
-        rows_by_prefix = {row[0]: row for row in table["rows"]}
+        # #247：密钥列合并别名后为「前缀…（别名）」/「前缀…」，按省略号前的前缀定位行。
+        rows_by_prefix = {str(row[0]).split("…", 1)[0]: row for row in table["rows"]}
         self.assertEqual(rows_by_prefix["agw-nul"][status_col], "启用中")
         self.assertEqual(rows_by_prefix["agw-nul"][expiry_col], "永不过期")
         self.assertEqual(rows_by_prefix["agw-exp"][status_col], "已过期")
@@ -728,7 +729,10 @@ class KeyExpiryBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diag_full, [])
         table_full = next(block for block in blocks_full if block.get("component") == "Table")
         full_expiry_col = table_full["columns"].index("到期")
-        self.assertEqual({row[0]: row for row in table_full["rows"]}["agw-nul"][full_expiry_col], "永不过期")
+        self.assertEqual(
+            {str(row[0]).split("…", 1)[0]: row for row in table_full["rows"]}["agw-nul"][full_expiry_col],
+            "永不过期",
+        )
 
         # 老库缺 expires_at 列：页面列表/详情不返回到期键、状态不误判过期（页面口径）
         with mock.patch.object(main, "KEYS_DB", str(self.keys_legacy)):
@@ -772,7 +776,9 @@ class KeyExpiryBackendTests(unittest.IsolatedAsyncioTestCase):
             )
             table_legacy = next(block for block in blocks_legacy if block.get("component") == "Table")
             columns = table_legacy["columns"]
-            legacy_row = next(row for row in table_legacy["rows"] if row[0] == "agw-leg")
+            legacy_row = next(
+                row for row in table_legacy["rows"] if str(row[0]).split("…", 1)[0] == "agw-leg"
+            )
             self.assertEqual(legacy_row[columns.index("状态")], "启用中", "状态列仍与页面一致")
             if "到期" in columns:
                 self.assertEqual(

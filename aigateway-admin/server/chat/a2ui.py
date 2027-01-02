@@ -335,15 +335,25 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 return "—"
             return " · ".join("%s %s" % (label, value or "—") for label, value in pairs)
 
+        def key_cell(item: dict) -> str:
+            """密钥列（#247）：前缀…（别名）/ 无别名 前缀… / 无前缀回退 id。"""
+            prefix = item.get("key_prefix")
+            if not prefix:
+                return str(item.get("id") or "—")
+            alias = item.get("key_alias")
+            return "%s…（%s）" % (prefix, alias) if alias else "%s…" % prefix
+
         usage_available = bool((result.get("usage") or {}).get("available"))
         rows = [
             [
-                item.get("key_prefix") or item.get("id") or "—",
+                key_cell(item),
                 _key_owner_cell(item),
                 item.get("status_text") or "—",
                 _key_recent_cell(item, usage_available),
+                "库缺创建时间列" if "created_at" not in item else item.get("created_at") or "—",
                 "库缺到期列" if "expires_at" not in item else item.get("expires_at") or "永不过期",
                 default_attribution_text(item),
+                item.get("note") or "—",
             ]
             for item in result.get("keys", [])
         ]
@@ -351,7 +361,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             table_block(
                 prefix + "-keys",
                 "虚拟密钥",
-                ["密钥", "归属类型与对象", "状态", "近况", "到期", "默认归属"],
+                ["密钥", "归属类型与对象", "状态", "近况", "创建时间", "到期", "默认归属", "备注"],
                 rows,
             ),
             text_block(

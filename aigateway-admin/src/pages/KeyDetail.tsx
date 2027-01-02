@@ -126,9 +126,9 @@ export function KeyDetail() {
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard label="状态" value={keyStatusText(key.status)} hint={keyStatusHint(key.status)} />
-        <MetricCard label="本月调用" value={data.usage?.available ? String(key.month_calls ?? 0) : "—"} hint={usageWhy ?? "按统计月聚合"} />
-        <MetricCard label="本月令牌" value={data.usage?.available ? String((key.month_tokens_in ?? 0) + (key.month_tokens_out ?? 0)) : "—"} hint="输入 + 输出" />
-        <MetricCard label="最后使用" value={key.last_used_at ? fmtTimeShort(key.last_used_at) : "—"} hint={usageWhy ?? "最近一次调用时间"} />
+        <MetricCard label="本月调用" value={data.usage?.available ? (key.month_calls ? String(key.month_calls) : "本月无调用") : "—"} hint={usageWhy ?? "按统计月聚合"} />
+        <MetricCard label="本月令牌" value={data.usage?.available ? (key.month_calls ? String((key.month_tokens_in ?? 0) + (key.month_tokens_out ?? 0)) : "本月无调用") : "—"} hint="输入 + 输出" />
+        <MetricCard label="最后使用" value={data.usage?.available ? (key.last_used_at ? fmtTimeShort(key.last_used_at) : `近 ${data.usage?.window_days ?? 30} 天未使用`) : "—"} hint={usageWhy ?? `近 ${data.usage?.window_days ?? 30} 天最近一次调用时间（含失败/被拒）`} />
       </div>
 
       <div className="glass overflow-hidden rounded-card">
@@ -137,11 +137,11 @@ export function KeyDetail() {
           <StatusBadge tone={keyStatusTone[key.status] ?? "off"}>{keyStatusText(key.status)}</StatusBadge>
         </div>
         <dl className="grid gap-x-6 gap-y-3 px-4.5 py-4 text-[length:var(--text-table)] sm:grid-cols-2">
-          <div><dt className="text-faint">别名</dt><dd className="mt-0.5 text-ink-2">{key.key_alias || "—"}</dd></div>
-          <div><dt className="text-faint">备注</dt><dd className="mt-0.5 text-ink-2">{key.note || "—"}</dd></div>
+          <div><dt className="text-faint">别名</dt><dd className="mt-0.5 text-ink-2">{key.key_alias || "未设置别名"}</dd></div>
+          <div><dt className="text-faint">备注</dt><dd className="mt-0.5 text-ink-2">{key.note || "未设置备注"}</dd></div>
           <div><dt className="text-faint">到期时间</dt><dd className="mt-0.5 text-ink-2">{key.expires_at === undefined ? "库缺到期列" : key.expires_at === null ? "永不过期" : fmtTimeShort(key.expires_at)}</dd></div>
           <div><dt className="text-faint">可用模型</dt><dd className="mt-0.5 font-mono text-ink-2">{allowedModelsDetailText(key.allowed_models)}</dd></div>
-          <div><dt className="text-faint">创建时间</dt><dd className="mt-0.5 text-ink-2">{key.created_at ? fmtTimeShort(key.created_at) : "—"}</dd></div>
+          <div><dt className="text-faint">创建时间</dt><dd className="mt-0.5 text-ink-2">{key.created_at === undefined ? "库缺创建时间列" : key.created_at ? fmtTimeShort(key.created_at) : "—"}</dd></div>
           <div><dt className="text-faint">用户</dt><dd className="mt-0.5 font-mono text-ink-2">{key.is_service_account ? "服务账号（无持有人）" : key.user_id ? <Link to={`/users/${encodeURIComponent(key.user_id)}`} className="text-primary hover:underline">{key.user_id}</Link> : "—"}</dd></div>
           <div><dt className="text-faint">团队</dt><dd className="mt-0.5 font-mono text-ink-2">{key.team_id ? <Link to={`/teams/${encodeURIComponent(key.team_id)}`} className="text-primary hover:underline">{key.team_id}</Link> : "—"}</dd></div>
           <div><dt className="text-faint">项目</dt><dd className="mt-0.5 font-mono text-ink-2">{key.project_id ? <Link to={`/projects/${encodeURIComponent(key.project_id)}`} className="text-primary hover:underline">{key.project_id}</Link> : "—"}</dd></div>

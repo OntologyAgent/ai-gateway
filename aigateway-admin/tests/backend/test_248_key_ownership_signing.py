@@ -528,15 +528,17 @@ class KeyOwnershipSigningTests(unittest.IsolatedAsyncioTestCase):
         rows = table["rows"]
         self.assertNotIn("主体", columns, "A2UI 密钥列表替掉旧词「主体」")
         # #144 已审设计（含产品总监确认 8274511409）：A2UI list_keys 表格五列，不再输出旧九列/组织列。
-        # #144 五列（产品总监确认 8274511409）+ #98 末列「默认归属」（产品总监确认 8270516261）：合并后六列。
+        # #144 五列 + #98「默认归属」+ #247（C-1/C-12）新列「创建时间、备注」并定序：
+        # 密钥、归属类型与对象、状态、近况、创建时间、到期、默认归属、备注。
         self.assertEqual(
             columns,
-            ["密钥", "归属类型与对象", "状态", "近况", "到期", "默认归属"],
+            ["密钥", "归属类型与对象", "状态", "近况", "创建时间", "到期", "默认归属", "备注"],
         )
         self.assertNotIn("组织", columns)
         col = {name: index for index, name in enumerate(columns)}
         self.assertEqual(len(rows), len(listed["keys"]))
-        by_prefix = {row[col["密钥"]]: row for row in rows}
+        # #247：密钥列合并别名后为「前缀…（别名）」/「前缀…」，按省略号前的前缀定位行。
+        by_prefix = {str(row[col["密钥"]]).split("…", 1)[0]: row for row in rows}
         expected_object = {
             "agw-per": ("个人", "u-a"),
             "agw-mem": ("团队成员", "u-a"),

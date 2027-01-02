@@ -8,6 +8,7 @@ import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
 import { QuotaFormSheet } from "@/components/app/QuotaFormSheet";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
+import { keyStatusText, keyStatusTone } from "@/lib/keys";
 import { TeamFormSheet } from "@/components/app/TeamFormSheet";
 import { MembershipFormSheet } from "@/components/app/MembershipFormSheet";
 import { ProjectFormSheet } from "@/components/app/ProjectFormSheet";
@@ -353,7 +354,7 @@ export function TeamDetail() {
                   <TableCell className="px-4.5 py-2 font-mono text-[length:var(--text-table)]">{key.id}</TableCell>
                   <TableCell className="py-2 text-[length:var(--text-table)] text-muted-foreground">{key.user_id ?? (key.is_service_account ? "服务账号" : "—")}</TableCell>
                   <TableCell className="py-2 text-[length:var(--text-table)] text-muted-foreground">{key.project_id ?? "—"}</TableCell>
-                  <TableCell><StatusBadge tone={key.enabled ? "ok" : "off"} /></TableCell>
+                  <TableCell><StatusBadge tone={keyStatusTone[key.status] ?? "off"}>{keyStatusText(key.status)}</StatusBadge></TableCell>
                 </TableRow>
               ))}
             </TableBody>

@@ -1034,8 +1034,8 @@ class AgentRegistry146Tests(Agent146Base):
         self.assertEqual(
             (rows["agent-on"]["enabled"], rows["agent-on"]["kill_switch"],
              rows["agent-on"]["key_count"], rows["agent-on"]["enabled_key_count"]),
-            (True, True, 3, 2),
-            "列表接口保持原始字段取值，available=0 由页面/A2UI 派生",
+            (True, True, 3, 0),
+            "#250：启用中只数 status==active（0）；隔离期间 k-on-1/k-on-2 为 agent_disabled，k-on-off 为 revoked",
         )
 
         # 详情接口不增字段；页面改读 /api/keys?agent= 派生展示（前端测试守卫）
@@ -1043,13 +1043,22 @@ class AgentRegistry146Tests(Agent146Base):
         self.assertEqual(detail.status_code, 200, detail.text)
         detail_body = detail.json()
         self.assertEqual(set(detail_body["agent"]), {"id", "tenant_id", "name", "enabled", "kill_switch"})
+        detail_keys = {key["id"]: key for key in detail_body["keys"]}
+        self.assertEqual(set(detail_keys), {"k-on-1", "k-on-2", "k-on-off"})
         for key in detail_body["keys"]:
             self.assertEqual(
                 set(key),
                 {"id", "subject_id", "enabled", "user_id", "organization_id", "team_id",
-                 "project_id", "agent_id", "is_service_account"},
-                "详情响应不新增字段",
+                 "project_id", "agent_id", "is_service_account", "status"},
+                "#250：详情内嵌 keys 只新增只读 status",
             )
+        # 隔离期间：自身启用且未停用的密钥派生为 agent_disabled；enabled=0 仍优先为 revoked
+        # （设计判定顺序与网关 validate_chain：revoked/key_disabled 先于 agent_disabled）。
+        for key_id in ("k-on-1", "k-on-2"):
+            self.assertEqual(detail_keys[key_id]["status"], "agent_disabled", key_id)
+            self.assertEqual(detail_keys[key_id]["status"], await status_of(key_id), key_id)
+        self.assertEqual(detail_keys["k-on-off"]["status"], "revoked", "密钥自身未启用优先显示已吊销")
+        self.assertEqual(detail_keys["k-on-off"]["status"], await status_of("k-on-off"))
         self._assert_redacted(detail.text, "Agent 详情响应")
 
         # 恢复隔离 → 下一次读取恢复 active；再停用 → agent_disabled；再启用 → active
@@ -1135,7 +1144,8 @@ class AgentRegistry146Tests(Agent146Base):
             (rows["agent-on"]["key_count"], rows["agent-on"]["enabled_key_count"]), (3, 2)
         )
         self.assertEqual(
-            (rows["agent-iso"]["enabled_key_count"]), 1, "接口取值保持 enabled_key_count 原值"
+            rows["agent-iso"]["enabled_key_count"], 0,
+            "#250：隔离 Agent 名下密钥均非 active，enabled_key_count 为 0（旧公式按 enabled 数 1）",
         )
         # 工具名、动作映射、错误格式不变
         self.assertEqual(perm.READ_TOOL_ACTIONS["list_agents"], "identity.read")

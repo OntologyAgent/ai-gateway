@@ -232,7 +232,9 @@ test("AC-2 Agent 详情名下密钥派生状态与指标「当前可用密钥」
 
   const detail = readSource("pages/AgentDetail.tsx");
   assert.match(detail, /fetchKeys\(\s*\{\s*agent\s*:\s*id/, "详情名下密钥改读 /api/keys?agent=<id>");
-  assert.match(detail, /agentKeyStatusText\(/, "名下密钥状态按 Agent 状态派生展示");
+  // #250：Agent 详情内嵌密钥状态展示与页面/对话共用同一文案与色调映射
+  assert.match(detail, /keyStatusTone\[key\.status\]/, "名下密钥徽标共用 keyStatusTone[key.status]");
+  assert.match(detail, /keyStatusText\(key\.status\)/, "名下密钥文案共用 keyStatusText(key.status)");
   assert.match(detail, /agentAvailableKeyCount\(/, "指标按派生为 active 的密钥计数");
   assert.ok(detail.includes("当前可用密钥"), "指标卡改名为「当前可用密钥」");
   assert.equal(detail.includes('label="启用中密钥"'), false, "不再用只数密钥自身启用的旧指标");

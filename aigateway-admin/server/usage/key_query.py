@@ -32,8 +32,12 @@ _IDENTITY_TABLES = {
     "team_memberships": ("team_id", "user_id", "role", "enabled"),
     "projects": ("id", "tenant_id", "team_id", "project_alias", "name", "description", "enabled"),
     "agents": ("id", "tenant_id", "name", "enabled", "kill_switch"),
+    "organizations": ("id", "tenant_id", "kind", "enabled"),
 }
-_KEY_OWNERSHIP_COLUMNS = ("user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account")
+# #250：tenant_id 是租户一致判定的必需列，纳入就绪检查避免缺列时变成裸 SQL 错误。
+_KEY_OWNERSHIP_COLUMNS = (
+    "tenant_id", "user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account",
+)
 # #98：默认归属三列老库可能没有，按可选列读；缺列以 NULL 返回，不拦读取。
 _DEFAULT_ATTRIBUTION_COLUMNS = ("default_project_id", "default_application_id", "default_tool_id")
 
@@ -48,18 +52,40 @@ class KeyListError(Exception):
 
 
 def key_type_of(row: dict) -> str:
-    """密钥归属类型单一分类：顺序与页面 keyTypeOf 一致，服务账号优先。"""
+    """密钥归属类型单一分类：顺序与页面 keyTypeOf 一致，服务账号优先；空串归属引用按「已填」。"""
     if bool(row.get("is_service_account")):
         return "service_account"
-    if row.get("agent_id"):
+    if row.get("agent_id") is not None:
         return "agent"
-    if row.get("team_id") and not row.get("user_id"):
+    if row.get("team_id") is not None and row.get("user_id") is None:
         return "team"
-    if row.get("user_id") and row.get("team_id") and not row.get("agent_id"):
+    if row.get("user_id") is not None and row.get("team_id") is not None and row.get("agent_id") is None:
         return "team_member"
-    if row.get("user_id") and not row.get("team_id") and not row.get("agent_id"):
+    if row.get("user_id") is not None and row.get("team_id") is None and row.get("agent_id") is None:
         return "personal"
     return "unknown"
+
+
+def status_optional_select(main, conn, alias: str = "k") -> str:
+    """状态推导用的可选列（blocked / expires_at）按内部别名拼进 SELECT；老库缺列时不选。"""
+    columns = main._optional_columns(conn, "virtual_keys", ("blocked", "expires_at"))
+    return "".join(f", {alias}.{column} AS _{column}" for column in columns)
+
+
+def attach_key_status(main, row: dict, status_maps: dict, now_unix: int) -> None:
+    """就地写回 row["status"]，并弹出内部别名（_tenant_id / _user_id / _blocked / _expires_at）不进入响应。"""
+    data = dict(row)
+    for alias, name in (
+        ("_tenant_id", "tenant_id"),
+        ("_user_id", "user_id"),
+        ("_blocked", "blocked"),
+        ("_expires_at", "expires_at"),
+    ):
+        if alias in row:
+            data[name] = row[alias]
+            row.pop(alias)
+            data.pop(alias, None)
+    row["status"] = main._new_model_key_status(data, status_maps, now_unix)
 
 
 def key_row_visible(main, scope, row) -> bool:
@@ -245,7 +271,7 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
     filters = normalize_filters(params)
     status_filter = normalize_status((params or {}).get("status")) if isinstance(params, dict) else None
     sql = """
-        SELECT k.id, k.enabled,
+        SELECT k.id, k.enabled, k.tenant_id AS _tenant_id,
                COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,
                CASE WHEN k.user_id IS NOT NULL THEN 'person'
                     WHEN k.agent_id IS NOT NULL THEN 'agent' ELSE 'team' END AS subject_kind,
@@ -309,7 +335,7 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
         r["enabled"] = bool(r["enabled"])
         r["subject_enabled"] = None if r["subject_enabled"] is None else bool(r["subject_enabled"])
         r["org_enabled"] = None if r["org_enabled"] is None else bool(r["org_enabled"])
-        r["status"] = main._new_model_key_status(r, status_maps, int(now.timestamp()))
+        attach_key_status(main, r, status_maps, int(now.timestamp()))
         # 先按可见范围脱敏归属标识，再做筛选匹配：受限角色不会凭范围外团队/项目编号命中已脱敏行
         mask_key_attribution(main, scope, r, teams, projects)
     rows = [r for r in rows if _key_matches(r, filters)]

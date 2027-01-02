@@ -155,6 +155,8 @@ def _keys_db(
         INSERT INTO teams VALUES ('tm-other','t1','o-other','团队二','team-two','外部',1);
         INSERT INTO team_memberships VALUES ('tm-on','u-on','admin',1);
         INSERT INTO team_memberships VALUES ('tm-on','u-off','admin',1);
+        -- #250：k-team-off 要命中 team_disabled，须先通过团队成员关系这一环（顺序同网关 validate_chain）
+        INSERT INTO team_memberships VALUES ('tm-off','u-on','admin',1);
         INSERT INTO projects VALUES ('p-on','t1','tm-on','proj-one','项目一','研发项目',1);
         INSERT INTO projects VALUES ('p-off','t1','tm-on','proj-off','停用项目','停用',0);
         INSERT INTO projects VALUES ('p-rot','t1','tm-on','proj-rot','轮换项目','轮换',1);

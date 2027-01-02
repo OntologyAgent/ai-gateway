@@ -117,18 +117,20 @@ pub async fn config(State(state): State<AppState>, headers: HeaderMap) -> Respon
     if let Err(resp) = authorize(&state, &headers) {
         return resp;
     }
-    let items: Vec<serde_json::Value> = crate::config::ENV_ITEMS
-        .iter()
-        .map(|item| {
-            json!({
-                "name": item.name,
-                "description": item.description,
-                "required": item.required,
-                "secret": item.secret,
-                "configured": Config::env_is_set(item.name),
+    // 清单聚合源：共享运行配置项 + 生产存储描述符声明的连接项（测试编译替身不进生产清单）。
+    let items: Vec<serde_json::Value> =
+        crate::config::env_items_for(&crate::identity::adapter::StoreConfigRegistry::production())
+            .into_iter()
+            .map(|item| {
+                json!({
+                    "name": item.name,
+                    "description": item.description,
+                    "required": item.required,
+                    "secret": item.secret,
+                    "configured": Config::env_is_set(item.name),
+                })
             })
-        })
-        .collect();
+            .collect();
     let credential_refs: Vec<serde_json::Value> = state
         .registry_snapshot()
         .map(|registry| registry.credential_refs())

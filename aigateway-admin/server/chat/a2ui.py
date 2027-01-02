@@ -1619,7 +1619,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                         str(key.get("id") or "—"),
                         str(key.get("user_id") or ("服务账号" if key.get("is_service_account") else "—")),
                         "%s / %s" % (key.get("team_id") or "—", key.get("project_id") or "—"),
-                        "启用" if key.get("enabled") else "停用",
+                        str(key.get("status_text") or key.get("status") or "—"),
                     ]
                     for key in result.get("keys", [])
                     if isinstance(key, dict)
@@ -1791,7 +1791,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(item.get("id") or "—"),
                 str(item.get("user_id") or ("服务账号" if item.get("is_service_account") else "—")),
                 str(item.get("project_id") or "—"),
-                "启用" if item.get("enabled") else "停用",
+                str(item.get("status_text") or item.get("status") or "—"),
             ]
             for item in keys
         ]

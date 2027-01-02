@@ -15,33 +15,37 @@ from server.core.read_helpers import (
 )
 
 # 密钥展示状态全集（与页面 keyStatusLabel 同口径）：对话 list_keys 的 status 筛选只接受这些值。
+# 25 个状态：active 置首，其余按网关 validate_chain 判定顺序（docs/design/250-密钥筛选与状态判定对齐.md）。
 KEY_STATUSES = (
     "active",
     "revoked",
     "blocked",
-    "expired",
     "expiry_invalid",
-    "subject_disabled",
-    "org_disabled",
-    "subject_missing",
-    "org_missing",
-    "key_owner_missing",
+    "expired",
     "service_account_invalid",
-    "user_missing",
-    "user_disabled",
+    "key_owner_missing",
     "team_missing",
-    "team_disabled",
     "project_missing",
-    "project_disabled",
     "project_team_mismatch",
     "agent_missing",
-    "agent_disabled",
     "organization_team_mismatch",
+    "org_missing",
+    "organization_kind_invalid",
+    "tenant_mismatch",
+    "user_missing",
+    "user_disabled",
     "org_member_missing",
     "org_member_disabled",
     "team_member_missing",
     "team_member_disabled",
+    "team_disabled",
+    "project_disabled",
+    "agent_disabled",
+    "org_disabled",
 )
+
+# 网关 OrgKind::parse 只认这两个值（大小写敏感）。
+_ORG_KINDS = ("internal", "external")
 
 # 近况查询里 IN 列表的上限：SQLite 默认一行最多 999 个绑定参数，留出余量
 _KEY_USAGE_LOOKUP_MAX = 500
@@ -71,13 +75,13 @@ def _not_expired(conn: sqlite3.Connection, alias: str, now: datetime) -> tuple[s
 
 
 def _load_key_status_maps(conn: sqlite3.Connection) -> dict | None:
-    """新身份模型各表启用状态映射；缺表/缺列时返回 None。"""
+    """新身份模型各表启用状态、租户、组织类型与成员关系映射；缺表/缺列时返回 None。"""
     required = {
-        "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
-        "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
-        "teams": ("id", "tenant_id", "organization_id", "name", "team_alias", "description", "enabled"),
-        "team_memberships": ("team_id", "user_id", "role", "enabled"),
-        "projects": ("id", "tenant_id", "team_id", "project_alias", "name", "description", "enabled"),
+        "users": ("id", "tenant_id", "enabled", "status"),
+        "organization_memberships": ("user_id", "organization_id", "enabled"),
+        "teams": ("id", "tenant_id", "organization_id", "enabled"),
+        "team_memberships": ("team_id", "user_id", "enabled"),
+        "projects": ("id", "tenant_id", "team_id", "enabled"),
         "agents": ("id", "tenant_id", "enabled", "kill_switch"),
         "organizations": ("id", "tenant_id", "kind", "enabled"),
     }
@@ -87,24 +91,44 @@ def _load_key_status_maps(conn: sqlite3.Connection) -> dict | None:
             return None
     try:
         users = {
-            row["id"]: {"enabled": bool(row["enabled"]), "status": row["status"]}
-            for row in conn.execute("SELECT id, enabled, status FROM users").fetchall()
+            row["id"]: {
+                "enabled": bool(row["enabled"]),
+                "status": row["status"],
+                "tenant_id": row["tenant_id"],
+            }
+            for row in conn.execute("SELECT id, tenant_id, enabled, status FROM users").fetchall()
         }
         teams = {
-            row["id"]: {"organization_id": row["organization_id"], "enabled": bool(row["enabled"])}
-            for row in conn.execute("SELECT id, organization_id, enabled FROM teams").fetchall()
+            row["id"]: {
+                "organization_id": row["organization_id"],
+                "enabled": bool(row["enabled"]),
+                "tenant_id": row["tenant_id"],
+            }
+            for row in conn.execute("SELECT id, tenant_id, organization_id, enabled FROM teams").fetchall()
         }
         projects = {
-            row["id"]: {"team_id": row["team_id"], "enabled": bool(row["enabled"])}
-            for row in conn.execute("SELECT id, team_id, enabled FROM projects").fetchall()
+            row["id"]: {
+                "team_id": row["team_id"],
+                "enabled": bool(row["enabled"]),
+                "tenant_id": row["tenant_id"],
+            }
+            for row in conn.execute("SELECT id, tenant_id, team_id, enabled FROM projects").fetchall()
         }
         agents = {
-            row["id"]: {"enabled": bool(row["enabled"]), "kill_switch": bool(row["kill_switch"])}
-            for row in conn.execute("SELECT id, enabled, kill_switch FROM agents").fetchall()
+            row["id"]: {
+                "enabled": bool(row["enabled"]),
+                "kill_switch": bool(row["kill_switch"]),
+                "tenant_id": row["tenant_id"],
+            }
+            for row in conn.execute("SELECT id, tenant_id, enabled, kill_switch FROM agents").fetchall()
         }
         organizations = {
-            row["id"]: bool(row["enabled"])
-            for row in conn.execute("SELECT id, enabled FROM organizations").fetchall()
+            row["id"]: {
+                "enabled": bool(row["enabled"]),
+                "kind": row["kind"],
+                "tenant_id": row["tenant_id"],
+            }
+            for row in conn.execute("SELECT id, tenant_id, kind, enabled FROM organizations").fetchall()
         }
         org_memberships = {
             (row["user_id"], row["organization_id"]): bool(row["enabled"])
@@ -132,8 +156,12 @@ def _load_key_status_maps(conn: sqlite3.Connection) -> dict | None:
 
 
 def _new_model_key_status(row: dict, maps: dict, now_unix: int) -> str:
-    """keys v7 新模型的密钥状态：顺序对齐数据面校验（已吊销→到期→归属与启用）。"""
-    if not row["enabled"]:
+    """keys v7 新模型的密钥状态：判定顺序与网关 validate_chain 逐项一致（#250）。
+
+    归属引用为空串时按「已填」处理（与网关 optional_text 一致）；多环同时不成立取首个原因。
+    row 缺 tenant_id 键时不比较租户（合成行兼容）；blocked / expires_at 缺键按未封禁 / 未设到期处理。
+    """
+    if not row.get("enabled"):
         return "revoked"
     if bool(row.get("blocked")):
         return "blocked"
@@ -149,53 +177,73 @@ def _new_model_key_status(row: dict, maps: dict, now_unix: int) -> str:
     agent_id = row.get("agent_id")
     org_id = row.get("organization_id")
     is_sa = bool(row.get("is_service_account"))
-    if is_sa and (user_id or not team_id):
+    if is_sa and (user_id is not None or team_id is None or agent_id is not None):
         return "service_account_invalid"
-    if not user_id and not team_id and not agent_id:
+    if user_id is None and team_id is None and agent_id is None:
         return "key_owner_missing"
-    if user_id:
+
+    team = maps["teams"].get(team_id) if team_id is not None else None
+    if team_id is not None and team is None:
+        return "team_missing"
+    project = maps["projects"].get(project_id) if project_id is not None else None
+    if project_id is not None:
+        if project is None:
+            return "project_missing"
+        if team_id is None or project["team_id"] != team_id:
+            return "project_team_mismatch"
+    agent = maps["agents"].get(agent_id) if agent_id is not None else None
+    if agent_id is not None and agent is None:
+        return "agent_missing"
+
+    team_org = team["organization_id"] if team else None
+    if org_id is not None and team_org is not None and org_id != team_org:
+        return "organization_team_mismatch"
+    effective_org = org_id if org_id is not None else team_org
+    org = maps["organizations"].get(effective_org) if effective_org is not None else None
+    if org is None:
+        return "org_missing"
+    if org["kind"] not in _ORG_KINDS:
+        return "organization_kind_invalid"
+
+    if "tenant_id" in row:
+        key_tenant = row.get("tenant_id")
+        if org["tenant_id"] != key_tenant:
+            return "tenant_mismatch"
+        if team is not None and team["tenant_id"] != key_tenant:
+            return "tenant_mismatch"
+        if project is not None and project["tenant_id"] != key_tenant:
+            return "tenant_mismatch"
+        user = maps["users"].get(user_id) if user_id is not None else None
+        if user is not None and user["tenant_id"] != key_tenant:
+            return "tenant_mismatch"
+        if agent is not None and agent["tenant_id"] != key_tenant:
+            return "tenant_mismatch"
+
+    if user_id is not None:
         user = maps["users"].get(user_id)
         if user is None:
             return "user_missing"
         if not user["enabled"] or user["status"] == "disabled":
             return "user_disabled"
-    team = maps["teams"].get(team_id) if team_id else None
-    if team_id:
-        if team is None:
-            return "team_missing"
-        if not team["enabled"]:
-            return "team_disabled"
-    if project_id:
-        project = maps["projects"].get(project_id)
-        if project is None:
-            return "project_missing"
-        if not project["enabled"]:
-            return "project_disabled"
-        if not team_id or project["team_id"] != team_id:
-            return "project_team_mismatch"
-    if agent_id:
-        agent = maps["agents"].get(agent_id)
-        if agent is None:
-            return "agent_missing"
-        if not agent["enabled"] or agent["kill_switch"]:
-            return "agent_disabled"
-    team_org = team["organization_id"] if team else None
-    if org_id and team_org and org_id != team_org:
-        return "organization_team_mismatch"
-    effective_org = org_id or team_org
-    if not effective_org or effective_org not in maps["organizations"]:
-        return "org_missing"
-    if user_id:
-        if (user_id, effective_org) not in maps["org_memberships"]:
+        org_membership = maps["org_memberships"].get((user_id, effective_org))
+        if org_membership is None:
             return "org_member_missing"
-        if not maps["org_memberships"][(user_id, effective_org)]:
+        if not org_membership:
             return "org_member_disabled"
-        if team_id:
-            if (team_id, user_id) not in maps["team_memberships"]:
+        if team_id is not None:
+            team_membership = maps["team_memberships"].get((team_id, user_id))
+            if team_membership is None:
                 return "team_member_missing"
-            if not maps["team_memberships"][(team_id, user_id)]:
+            if not team_membership:
                 return "team_member_disabled"
-    if not maps["organizations"][effective_org]:
+
+    if team is not None and not team["enabled"]:
+        return "team_disabled"
+    if project is not None and not project["enabled"]:
+        return "project_disabled"
+    if agent is not None and (not agent["enabled"] or agent["kill_switch"]):
+        return "agent_disabled"
+    if not org["enabled"]:
         return "org_disabled"
     return "active"
 

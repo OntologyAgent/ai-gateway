@@ -830,7 +830,30 @@ test("AC-1 AC-2 既有回归守卫：#250 状态筛选、#251 批量栏与组织
   assert.match(KEYS_SOURCE, /aria-label="全选密钥"/, "全选选择框保留");
   assert.match(KEYS_SOURCE, /aria-label=\{"选择密钥 " \+ k\.id\}/, "行选择框保留");
   assert.match(KEYS_SOURCE, /expirySupported=\{expirySupported\}/, "到期能力探测结果仍传给签发表单");
-  assert.match(KEYS_SOURCE, /setExpirySupported/, "到期能力探测状态保留");
+  // #101 D-1 合入 main 后到期能力探测状态由 schemaState/setSchemaState + resolveExpirySupported(schemaState, rows) 承载
+  assert.match(
+    KEYS_SOURCE,
+    /const \[schemaState, setSchemaState\] = useState<GatewaySchemaState \| null>\(null\);/,
+    "到期能力探测状态保留为 schemaState/setSchemaState（#101 D-1）",
+  );
+  assert.match(
+    KEYS_SOURCE,
+    /fetchGatewaySchema\(\)[\s\S]{0,600}?\.then\(\(state\) => setSchemaState\(state\)\)/,
+    "网关 schema 探测结果写入 schemaState",
+  );
+  assert.match(
+    KEYS_SOURCE,
+    /\.catch\(\(\) => setSchemaState\(\{ kind: "unreachable", detail: "network" \}\)\)/,
+    "探测失败仍落到 schemaState，供 resolveExpirySupported 回退推断",
+  );
+  assert.match(
+    KEYS_SOURCE,
+    /const expirySupported: boolean \| null = resolveExpirySupported\(schemaState, rows\) \?\? true;/,
+    "到期能力由 schemaState 与最新 rows 经 resolveExpirySupported 推断（#101 D-1）",
+  );
+  assert.equal(/\bsetExpirySupported\b/.test(KEYS_SOURCE), false, "不再保留旧 setExpirySupported 命名（#101 D-1 已改用 schemaState）");
+  const loadBody = locateCallback(KEYS_SOURCE, "load").body;
+  assert.equal(/schemaState|setSchemaState/.test(loadBody), false, "列表请求序号逻辑不清空/覆盖到期能力探测状态");
 });
 
 test("AC-1 序号契约结构：useRef 序号递增、then/catch/finally 三处 guard、卸载 cleanup 推进且仅页内使用", () => {

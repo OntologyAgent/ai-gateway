@@ -2580,7 +2580,8 @@ async fn ac3_store_unavailable_fails_closed_uniformly_on_sqlite_and_double() {
 // ─── AC-1：管理面 `/admin/schema` 快照透传与非当前存储未配置口径 ──────────────
 
 /// AC-1：`gateway_sees` 是不透明启动能力快照，管理面只透传；非当前存储（替身）不新增结构报告，
-/// 按未配置口径返回；管理令牌守卫不变。
+/// 按未配置口径返回；管理令牌守卫：已配置时缺失/错误令牌 401，未配置管理令牌时管理面关闭 404
+/// `admin_surface_disabled`。
 #[tokio::test]
 async fn ac1_admin_schema_passes_sqlite_snapshot_and_marks_non_current_store_unconfigured() {
     let _guard = contract_lock().lock().await;
@@ -2632,10 +2633,15 @@ async fn ac1_admin_schema_passes_sqlite_snapshot_and_marks_non_current_store_unc
         }
     };
 
-    let (no_token, _) = fetch_schema(gw.base.clone(), None).await;
-    assert_eq!(no_token, 404, "未配置管理令牌时管理面关闭");
-    let (bad_token, _) = fetch_schema(gw.base.clone(), Some("agw-285-wrong-token".into())).await;
+    let (no_token, no_token_body) = fetch_schema(gw.base.clone(), None).await;
+    assert_eq!(no_token, 401, "已配置管理令牌时缺失令牌应 401");
+    let (bad_token, bad_token_body) =
+        fetch_schema(gw.base.clone(), Some("agw-285-wrong-token".into())).await;
     assert_eq!(bad_token, 401, "管理令牌错误应 401");
+    assert_eq!(
+        no_token_body, bad_token_body,
+        "缺失与错误令牌返回同一 401 认证错误信封"
+    );
 
     let (status, body) = fetch_schema(gw.base.clone(), Some(ADMIN_TOKEN.to_string())).await;
     assert_eq!(status, 200);
@@ -2689,6 +2695,18 @@ async fn ac1_admin_schema_passes_sqlite_snapshot_and_marks_non_current_store_unc
         .map(|column| column.as_str().expect("column name"))
         .collect();
     assert!(columns.contains(&"blocked"), "tables 应反映启动后新增列");
+    drop(gw);
+
+    // 未配置管理令牌：管理面关闭，404 admin_surface_disabled（与 admin.rs::authorize 一致）。
+    let disabled_path = root.join("admin-schema-disabled.db");
+    create_sqlite_from_facts(&disabled_path, &[&personal_facts()]).await;
+    let disabled_store = FixtureStore::Sqlite {
+        path: disabled_path,
+    };
+    let gw = start_gateway(&root.path, &disabled_store, &upstream_base, None).await;
+    let (status, body) = fetch_schema(gw.base.clone(), None).await;
+    assert_eq!(status, 404, "未配置管理令牌时管理面关闭");
+    assert_eq!(body["error"], "admin_surface_disabled");
     drop(gw);
 
     // 替身（非当前存储）：不新增结构报告，密钥库报告按未配置口径，gateway_sees 省略。

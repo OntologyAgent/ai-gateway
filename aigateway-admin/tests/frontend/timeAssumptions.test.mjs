@@ -979,14 +979,39 @@ test("AC-4：仓库扫描在模拟时钟跨日跨月跨年跨秒与多时区下�
   assert.equal(first.stdout, second.stdout, "重复运行输出应一致");
 });
 
-test("CI 入口：管理面 job 运行 check-frontend-pure.mjs 并已登记时间假设自测", () => {
+test("CI 入口：管理面 job 运行 check-frontend-pure.mjs 且自动发现包含时间假设自测", async () => {
   const ci = readFileSync(path.join(REPO_ROOT, ".github/workflows/ci.yml"), "utf8");
   assert.match(ci, /working-directory: aigateway-admin/);
   assert.match(ci, /node --test scripts\/check-frontend-pure\.mjs/);
-  const entry = readFileSync(path.join(REPO_ROOT, "aigateway-admin/scripts/check-frontend-pure.mjs"), "utf8");
+  const entryPath = path.join(REPO_ROOT, "aigateway-admin/scripts/check-frontend-pure.mjs");
+  const entry = readFileSync(entryPath, "utf8");
+  // #492 D-5 方案 A：入口改为自动发现，断言等价替换为「入口使用发现模块、不再静态登记测试文件，
+  // 且发现结果确实包含 timeAssumptions.test.mjs」，强度不降。
+  const discoveryPath = path.join(
+    REPO_ROOT,
+    "aigateway-admin/scripts/frontend-pure-discovery.mjs",
+  );
+  assert.equal(
+    existsSync(discoveryPath),
+    true,
+    "check-frontend-pure.mjs 需改用独立无副作用发现模块 scripts/frontend-pure-discovery.mjs",
+  );
+  const { discoverFrontendPureTests } = await import(pathToFileURL(discoveryPath).href);
+  assert.equal(typeof discoverFrontendPureTests, "function", "发现模块需导出 discoverFrontendPureTests");
+  const discovered = discoverFrontendPureTests();
+  assert.equal(
+    discovered.includes("timeAssumptions.test.mjs"),
+    true,
+    "自动发现结果需包含 timeAssumptions.test.mjs 自测",
+  );
   assert.match(
     entry,
-    /import\s+["'][^"']*tests\/frontend\/timeAssumptions\.test\.mjs["']/,
-    "check-frontend-pure.mjs 需引入 timeAssumptions.test.mjs 自测",
+    /frontend-pure-discovery\.mjs/,
+    "check-frontend-pure.mjs 需引入发现模块做自动发现",
+  );
+  assert.doesNotMatch(
+    entry,
+    /import\s+["'][^"']*tests\/frontend\/[^"']*\.test\.mjs["']/,
+    "check-frontend-pure.mjs 不应再逐文件静态登记 tests/frontend 测试",
   );
 });

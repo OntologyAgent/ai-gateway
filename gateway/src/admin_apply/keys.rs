@@ -322,6 +322,72 @@ impl SealedKey {
     }
 }
 
+/// 项目模型上限校验：密钥可用模型名单每一项都须在项目模型名单内。
+/// 密钥名单为空或含 `*`、项目未配置模型或含 `*` 时都不限制；只作用于 `key.create`。
+fn project_models_limit_error(
+    project_id: &str,
+    project_models: &Option<serde_json::Value>,
+    key_models: &Option<Vec<String>>,
+) -> Option<String> {
+    let key_models = key_models.as_deref().unwrap_or(&[]);
+    if key_models.is_empty() || key_models.iter().any(|model| model == "*") {
+        return None;
+    }
+    let project_models = models_value_list(project_models.as_ref());
+    if project_models.is_empty() || project_models.iter().any(|model| model == "*") {
+        return None;
+    }
+    let missing: Vec<&str> = key_models
+        .iter()
+        .filter(|model| !project_models.contains(model))
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "密钥可用模型超出项目模型上限：{}（项目 {project_id} 可用模型：{}）",
+        missing.join("、"),
+        project_models.join("、")
+    ))
+}
+
+/// projects.models 列的解析结果转名单：JSON 数组或逗号分隔文本；NULL / 坏值按不限（空名单）。
+fn models_value_list(value: Option<&serde_json::Value>) -> Vec<String> {
+    let raw = match value {
+        None | Some(serde_json::Value::Null) => return Vec::new(),
+        Some(serde_json::Value::Array(items)) => {
+            return items
+                .iter()
+                .map(|item| match item {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .filter(|item| !item.is_empty())
+                .collect();
+        }
+        Some(serde_json::Value::String(text)) => text.trim(),
+        Some(other) => {
+            let text = other.to_string();
+            return models_text_list(text.trim());
+        }
+    };
+    models_text_list(raw)
+}
+
+fn models_text_list(raw: &str) -> Vec<String> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(parsed) = serde_json::from_str::<Vec<String>>(raw) {
+        return parsed.into_iter().filter(|item| !item.is_empty()).collect();
+    }
+    raw.split(',')
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
 /// 签发要查库才判得了的三条规则：主体存在且启用、主体的所属组织存在且启用、编号没被占用。
 /// 返回（错误, 主体行）——主体在就带回来，调用方还要用它的租户拼明文和差异。
 ///
@@ -402,6 +468,11 @@ pub(super) async fn check_key_issue(
                                 "项目 {pid} 属于团队 {}，与密钥团队 {tid} 不一致",
                                 project.team_id
                             ));
+                        }
+                        if let Some(limit_error) =
+                            project_models_limit_error(pid, &project.models, &draft.allowed_models)
+                        {
+                            errors.push(limit_error);
                         }
                     }
                 },

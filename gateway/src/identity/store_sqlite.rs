@@ -16,12 +16,14 @@ use sqlx::{Row, SqlitePool};
 
 use super::adapter::{
     OpenedStore, StartupFailure, StartupFailureKind, StartupFuture, StoreAdapter,
+    StoreConfigDescriptor, StoreConfigError, StoreSelection,
 };
 use super::port::{
     AgentFact, IdentityFacts, KeyFacts, KeyStore, OrgMembershipFact, OrganizationFact, ProjectFact,
     StoreFuture, StoreUnavailable, SubjectFacts, TeamFact, TeamMembershipFact, UserFact,
 };
 use super::KeyResolver;
+use crate::config::{EnvItem, KeysStoreConnection};
 use crate::schema::{CapabilitySnapshot, SchemaFuture, SchemaSource};
 
 /// 密钥表上四个**可选**列的探测结果：每列在不在。
@@ -677,6 +679,70 @@ impl StoreAdapter for SqliteStoreAdapter {
                 })),
             })
         })
+    }
+}
+
+/// SQLite 存储的配置描述符：独占自己的连接项元数据、读取、trim 与校验。
+pub(crate) struct SqliteConfigDescriptor;
+
+/// SQLite 连接项元数据（对外清单口径不变：`required=false`、`secret=false`）。
+const SQLITE_PATH_ITEM: EnvItem = EnvItem {
+    name: "GATEWAY_KEYS_SQLITE_PATH",
+    description: "密钥库路径；GATEWAY_KEYS_STORE 为 sqlite 时必需",
+    required: false,
+    secret: false,
+};
+
+static SQLITE_PATH_ITEMS: [EnvItem; 1] = [SQLITE_PATH_ITEM];
+
+impl StoreConfigDescriptor for SqliteConfigDescriptor {
+    fn id(&self) -> &'static str {
+        "sqlite"
+    }
+
+    fn connection_items(&self) -> &'static [EnvItem] {
+        &SQLITE_PATH_ITEMS
+    }
+
+    fn parse_connection(
+        &self,
+        get: &dyn Fn(&'static str) -> Result<String, std::env::VarError>,
+    ) -> Result<KeysStoreConnection, StoreConfigError> {
+        let raw = match get(SQLITE_PATH_ITEM.name) {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => {
+                return Err(StoreConfigError::new(format!(
+                    "{} is required but not set",
+                    SQLITE_PATH_ITEM.name
+                )))
+            }
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(StoreConfigError::new(format!(
+                    "{} is required to be a non-empty value",
+                    SQLITE_PATH_ITEM.name
+                )))
+            }
+        };
+        let value = raw.trim();
+        if value.is_empty() {
+            return Err(StoreConfigError::new(format!(
+                "{} is required to be a non-empty value",
+                SQLITE_PATH_ITEM.name
+            )));
+        }
+        Ok(KeysStoreConnection::new(vec![(
+            SQLITE_PATH_ITEM.name,
+            value.to_string(),
+        )]))
+    }
+
+    fn selection(&self, connection: &KeysStoreConnection) -> StoreSelection {
+        match connection.value(SQLITE_PATH_ITEM.name) {
+            Some(path) => {
+                StoreSelection::Adapter(Arc::new(SqliteStoreAdapter::new(PathBuf::from(path))))
+            }
+            None => StoreSelection::Unconfigured,
+        }
     }
 }
 

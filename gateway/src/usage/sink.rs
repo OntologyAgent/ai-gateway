@@ -105,7 +105,9 @@ const DDL: &[&str] = &[
         mcp_tool_calls INTEGER,
         mcp_rounds     INTEGER,
         upstream_attempts INTEGER,
-        circuit_probe  TEXT
+        circuit_probe  TEXT,
+        key_type       TEXT,
+        key_project_id TEXT
     )",
     "CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)",
     "CREATE INDEX IF NOT EXISTS idx_usage_status ON usage_events(status_code)",
@@ -147,8 +149,8 @@ const INSERT: &str = "INSERT OR IGNORE INTO usage_events (
     project_id, project_source, application_id, application_source, tool_id, tool_source,
     provider, model, endpoint_id, status_code, tokens_in, tokens_out, cached_tokens,
     usage_state, latency_ms, ttft_ms, user_id, team_id, agent_id, mcp_tool_calls, mcp_rounds,
-    upstream_attempts, circuit_probe
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    upstream_attempts, circuit_probe, key_type, key_project_id
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 const INSERT_MCP_CALL: &str = "INSERT INTO mcp_tool_calls (
     request_id, call_index, round, server_name, tool_name, outcome, duration_ms
@@ -299,6 +301,8 @@ impl SqliteSink {
             .bind(as_i64(fact.mcp_rounds))
             .bind(fact.upstream_attempts as i64)
             .bind(fact.circuit_probe.map(|probe| probe.as_str()))
+            .bind(fact.key_type.as_str())
+            .bind(fact.key_project_id.as_deref())
             .execute(&mut *tx)
             .await
         {
@@ -505,7 +509,7 @@ pub struct RejectedEntry<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::{OrgKind, SubjectKind};
+    use crate::identity::{KeyType, OrgKind, SubjectKind};
     use crate::usage::{Attribution, AttributionSource, Attributions, TokenUsage};
     use sqlx::Row;
 
@@ -537,6 +541,8 @@ mod tests {
             user_id: Some("s1".into()),
             team_id: None,
             agent_id: None,
+            key_type: KeyType::Personal,
+            key_project_id: Some("proj-1".into()),
             attributions: Attributions {
                 project: Attribution {
                     value: Some("proj-1".into()),

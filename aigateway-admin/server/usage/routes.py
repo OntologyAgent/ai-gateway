@@ -670,7 +670,7 @@ def _events_scope_where(scope, *, org_key: str = "admin_org_ids") -> tuple[list[
     """用量事件的数据范围过滤：不受限看全部；受限按组织（默认 admin_org_ids）+ 可选项目集合。"""
     where, args = ["1=1"], []
     if not scope.get("unrestricted"):
-        if org_key == "org_ids":
+        if org_key == "org_ids" or "admin_org_ids" not in scope:
             org_ids = list(scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else []))
         else:
             org_ids = list(scope.get("admin_org_ids") or [])
@@ -689,29 +689,33 @@ def _events_scope_where(scope, *, org_key: str = "admin_org_ids") -> tuple[list[
     return where, args
 
 
-def _usage_attribution_maps(main) -> tuple[dict, dict, dict]:
-    """团队 / 项目 / 密钥到所属组织的映射；身份库不可读返回空映射（失败关闭隐藏标识）。"""
+def _usage_attribution_maps(main) -> tuple[dict, dict, dict | None] | None:
+    """团队 / 项目 / 密钥到所属组织的映射；身份库不可用或缺表返回 None（不改动事件行）。"""
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
-        return {}, {}, {}
+        return None
     try:
         conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
+            tables = {
+                str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            if not {"teams", "projects"}.issubset(tables):
+                return None
             teams, projects = _attribution_maps(conn)
-            key_orgs: dict[str, str | None] = {}
-            try:
+            key_orgs: dict[str, str | None] | None = None
+            if "virtual_keys" in tables:
+                key_orgs = {}
                 for row in conn.execute(
                     "SELECT k.id, COALESCE(k.organization_id, t.organization_id) AS organization_id "
                     "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id"
                 ).fetchall():
                     key_orgs[str(row["id"])] = row["organization_id"]
-            except sqlite3.Error:
-                key_orgs = {}
             return teams, projects, key_orgs
         finally:
             conn.close()
     except sqlite3.Error:
-        return {}, {}, {}
+        return None
 
 
 def _mask_usage_row_attribution(
@@ -719,12 +723,17 @@ def _mask_usage_row_attribution(
     row: dict,
     teams: dict[str, str | None],
     projects: dict[str, str | None],
-    key_orgs: dict[str, str | None],
+    key_orgs: dict[str, str | None] | None,
 ) -> None:
     """受限角色用量事件行隐藏 admin_org_ids 可见范围外的团队/项目/主体/密钥标识，计数不变。"""
     if not isinstance(scope, dict) or scope.get("unrestricted"):
         return
-    admin_org_ids = {str(item) for item in (scope.get("admin_org_ids") or []) if item}
+    raw_admin = (
+        scope.get("admin_org_ids")
+        if "admin_org_ids" in scope
+        else (scope.get("org_ids") or ([scope.get("org_id")] if scope.get("org_id") else []))
+    )
+    admin_org_ids = {str(item) for item in (raw_admin or []) if item}
     projects_scope = scope.get("projects")
     allowed_projects = None if projects_scope is None else {str(item) for item in projects_scope}
 
@@ -733,6 +742,8 @@ def _mask_usage_row_attribution(
         return org is not None and str(org) in admin_org_ids
 
     def project_visible(project_id) -> bool:
+        if str(project_id) not in projects:
+            return True
         org = projects.get(str(project_id))
         if org is None or str(org) not in admin_org_ids:
             return False
@@ -754,7 +765,7 @@ def _mask_usage_row_attribution(
         if subject_id and not team_visible(subject_id):
             row["subject_id"] = None
     key_id = row.get("virtual_key_id")
-    if key_id:
+    if key_id and key_orgs is not None:
         key_org = key_orgs.get(str(key_id))
         if key_org is None or str(key_org) not in admin_org_ids:
             row["virtual_key_id"] = None
@@ -763,9 +774,52 @@ def _mask_usage_row_attribution(
 def _mask_usage_rows_attribution(main, scope, rows: list[dict]) -> None:
     if not isinstance(scope, dict) or scope.get("unrestricted") or not rows:
         return
-    teams, projects, key_orgs = _usage_attribution_maps(main)
+    maps = _usage_attribution_maps(main)
+    if maps is None:
+        return
+    teams, projects, key_orgs = maps
     for row in rows:
         _mask_usage_row_attribution(scope, row, teams, projects, key_orgs)
+
+
+def _mask_restricted_key_projects(main, scope, rows: list[dict]) -> None:
+    """受限角色读取用量事件时裁剪不可见项目的 key_project_id（#280 设计补充）。
+
+    `org_admin` 是唯一受限的 `usage.events.read` 角色；非受限 scope 原始返回。
+    可见项目与项目展示口径对齐：项目存在、所属团队启用且团队组织在绑定组织内；
+    若 scope 另含项目级限定，项目还须在限定集合内。身份库缺失/不可读/缺表或
+    任何无法确认归属的值一律清空为 null（失败关闭），不改行集合与计数。
+    """
+    if not isinstance(scope, dict) or scope.get("unrestricted") or not rows:
+        return
+    visible: set[str] = set()
+    org_ids = [str(item) for item in (scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else [])) if item]
+    if not scope.get("invalid") and org_ids and main.KEYS_DB and Path(main.KEYS_DB).exists():
+        try:
+            conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
+            try:
+                tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                if {"projects", "teams"}.issubset(tables):
+                    placeholders = ",".join("?" for _ in org_ids)
+                    visible = {
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT DISTINCT p.id FROM projects p JOIN teams t ON t.id = p.team_id "
+                            f"WHERE t.enabled = 1 AND t.organization_id IN ({placeholders})",
+                            org_ids,
+                        ).fetchall()
+                    }
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            visible = set()
+    limited = scope.get("projects")
+    if limited is not None:
+        visible &= {str(item) for item in limited if item}
+    for row in rows:
+        key_project = row.get("key_project_id")
+        if key_project is not None and str(key_project) not in visible:
+            row["key_project_id"] = None
 
 
 def _event_columns_sql(main) -> str:
@@ -776,10 +830,11 @@ def _event_columns_sql(main) -> str:
     finally:
         conn.close()
     # 新增的可空列允许缺列按 NULL 读（#352 的 MCP 计数列、#279 的上游尝试与半开探测列、
-    # #98 的三归属来源列）；其余既有列缺失仍按失败关闭报错。
+    # #98 的三归属来源列、#280 的密钥归属类别与密钥项目列）；其余既有列缺失仍按失败关闭报错。
     optional = {
         "mcp_tool_calls", "mcp_rounds", "upstream_attempts", "circuit_probe",
         "project_source", "application_source", "tool_source",
+        "key_type", "key_project_id",
     }
     return ", ".join(
         name if name in present or name not in optional else f"NULL AS {name}"
@@ -964,6 +1019,7 @@ def query_usage_events(
     if status is not None and str(status).isdigit() and int(str(status)) >= 500:
         failed = 0
     _mask_usage_rows_attribution(main, scope, rows)
+    _mask_restricted_key_projects(main, scope, rows)
     return {
         "total": totals["total"] or 0,
         "failed": failed,

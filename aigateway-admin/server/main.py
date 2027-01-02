@@ -685,6 +685,7 @@ EVENT_COLUMNS = [
     "tokens_in", "tokens_out", "cached_tokens", "usage_state", "latency_ms", "ttft_ms",
     "mcp_tool_calls", "mcp_rounds", "upstream_attempts", "circuit_probe",
     "project_source", "application_source", "tool_source",
+    "key_type", "key_project_id",
 ]
 
 

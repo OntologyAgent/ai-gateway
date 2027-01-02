@@ -288,7 +288,7 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
     let (_usage_dir, usage) = temp_store("fresh-usage");
     let usage_report = run_store(&store("usage", &usage, USAGE), false, None).await;
     assert!(usage_report.ok, "{usage_report:?}");
-    assert_eq!(usage_report.after_version, 9);
+    assert_eq!(usage_report.after_version, 10);
     assert_eq!(
         columns_of(&usage, "usage_events").await,
         [
@@ -323,6 +323,8 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
             "mcp_rounds",
             "upstream_attempts",
             "circuit_probe",
+            "key_type",
+            "key_project_id",
         ]
     );
     assert_eq!(
@@ -409,7 +411,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 9);
+    assert_eq!(report.after_version, 10);
     let pool = open(&path, true).await.expect("只读打开");
     let rows = sqlx::query("SELECT * FROM usage_daily ORDER BY status_code")
         .fetch_all(&pool)
@@ -429,7 +431,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
-    assert_eq!(again.after_version, 9);
+    assert_eq!(again.after_version, 10);
 }
 
 /// 用量迁移配合统计时区偏移：回填按偏移归日，meta 记录偏移；再迁一次不重算。
@@ -452,7 +454,7 @@ async fn usage_daily_backfill_uses_the_configured_day_offset() {
         .await;
     let report = run_store_with(&store("usage", &path, USAGE), false, None, Some(480)).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 9);
+    assert_eq!(report.after_version, 10);
     let pool = open(&path, true).await.expect("只读打开");
     let days: Vec<(String, i64)> = sqlx::query("SELECT day, calls FROM usage_daily ORDER BY day")
         .fetch_all(&pool)
@@ -908,7 +910,7 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 9);
+    assert_eq!(report.after_version, 10);
 
     let pool = open(&path, true).await.expect("只读打开");
     let events = sqlx::query(
@@ -952,7 +954,7 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
     let again = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
-    assert_eq!(again.after_version, 9);
+    assert_eq!(again.after_version, 10);
 }
 
 /// 登记库 v9：quota_policies 作用域扩到身份模型六类，已有策略原样保留，新 scope 可写入。
@@ -1175,9 +1177,9 @@ async fn prepare_store_267(dir: TempDirGuard, kind: &'static str) -> PreparedSto
     let (name, migrations, before_version, latest_version) = match kind {
         "registry" => ("registry", REGISTRY, 7, 13),
         "keys" => ("keys", KEYS, 9, 14),
-        "usage" => ("usage", USAGE, 6, 9),
-        "usage_v5" => ("usage", USAGE, 5, 9),
-        "usage_v7" => ("usage", USAGE, 7, 9),
+        "usage" => ("usage", USAGE, 6, 10),
+        "usage_v5" => ("usage", USAGE, 5, 10),
+        "usage_v7" => ("usage", USAGE, 7, 10),
         other => panic!("未知样本类型：{other}"),
     };
     let reference = dir.join("reference.db");
@@ -1243,6 +1245,8 @@ async fn prepare_store_267(dir: TempDirGuard, kind: &'static str) -> PreparedSto
                  ALTER TABLE usage_events DROP COLUMN mcp_rounds;
                  ALTER TABLE usage_events DROP COLUMN upstream_attempts;
                  ALTER TABLE usage_events DROP COLUMN circuit_probe;
+                 ALTER TABLE usage_events DROP COLUMN key_type;
+                 ALTER TABLE usage_events DROP COLUMN key_project_id;
                  DROP TABLE mcp_tool_calls;",
             )
             .await;
@@ -1256,6 +1260,8 @@ async fn prepare_store_267(dir: TempDirGuard, kind: &'static str) -> PreparedSto
                  ALTER TABLE usage_events DROP COLUMN mcp_rounds;
                  ALTER TABLE usage_events DROP COLUMN upstream_attempts;
                  ALTER TABLE usage_events DROP COLUMN circuit_probe;
+                 ALTER TABLE usage_events DROP COLUMN key_type;
+                 ALTER TABLE usage_events DROP COLUMN key_project_id;
                  DROP TABLE mcp_tool_calls;",
             )
             .await;
@@ -1270,6 +1276,8 @@ async fn prepare_store_267(dir: TempDirGuard, kind: &'static str) -> PreparedSto
                  ALTER TABLE usage_events DROP COLUMN mcp_rounds;
                  ALTER TABLE usage_events DROP COLUMN upstream_attempts;
                  ALTER TABLE usage_events DROP COLUMN circuit_probe;
+                 ALTER TABLE usage_events DROP COLUMN key_type;
+                 ALTER TABLE usage_events DROP COLUMN key_project_id;
                  DROP TABLE mcp_tool_calls;
                  ALTER TABLE usage_events ADD COLUMN customer_id TEXT;
                  DROP TABLE usage_daily;
@@ -1688,6 +1696,8 @@ async fn assert_uncommitted_step_rolled_back_267(kind: &str, path: &Path) {
                 "mcp_rounds",
                 "upstream_attempts",
                 "circuit_probe",
+                "key_type",
+                "key_project_id",
             ] {
                 assert!(
                     !events.contains(&column.to_string()),
@@ -1715,16 +1725,21 @@ async fn assert_uncommitted_step_rolled_back_267(kind: &str, path: &Path) {
         }
         "usage_v7" => {
             let events = columns_of(path, "usage_events").await;
-            for column in ["mcp_tool_calls", "mcp_rounds"] {
+            for column in [
+                "mcp_tool_calls",
+                "mcp_rounds",
+                "upstream_attempts",
+                "circuit_probe",
+            ] {
                 assert!(
                     events.contains(&column.to_string()),
-                    "第 8 版已提交，应保留 {column} 列：{events:?}"
+                    "第 9 版已提交，应保留 {column} 列：{events:?}"
                 );
             }
-            for column in ["upstream_attempts", "circuit_probe"] {
+            for column in ["key_type", "key_project_id"] {
                 assert!(
                     !events.contains(&column.to_string()),
-                    "第 9 版未提交，不应留下 {column} 列：{events:?}"
+                    "第 10 版未提交，不应留下 {column} 列：{events:?}"
                 );
             }
             let tables = tables_of(path).await;
@@ -1744,7 +1759,7 @@ async fn assert_uncommitted_step_rolled_back_267(kind: &str, path: &Path) {
                     .await
                     .expect("读 usage_meta");
             pool.close().await;
-            assert_eq!(version, 8, "第 9 版未提交，版本应停在 8");
+            assert_eq!(version, 9, "第 10 版未提交，版本应停在 9");
             assert_ne!(
                 offset.as_deref(),
                 Some("480"),
@@ -2385,11 +2400,11 @@ async fn interrupt_after_finalize_commit_leaves_complete_store_and_rerun_is_noop
 
     let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
     assert_eq!(integrity_check_267(&probe).await, "ok");
-    assert_eq!(migration_version_267(&probe).await, 9);
+    assert_eq!(migration_version_267(&probe).await, 10);
     let rejected = columns_of(&probe, "rejected_requests").await;
     assert!(
         rejected.contains(&"organization_id".to_string()),
-        "收尾提交后第 9 版应已生效：{rejected:?}"
+        "收尾提交后最新版应已生效：{rejected:?}"
     );
     let pool = open(&probe, true).await.expect("只读打开");
     let meta: String =
@@ -2422,8 +2437,8 @@ async fn interrupt_after_finalize_commit_leaves_complete_store_and_rerun_is_noop
     )
     .await;
     assert!(report.ok, "重跑应成功：{report:?}");
-    assert_eq!(report.before_version, 9);
-    assert_eq!(report.after_version, 9);
+    assert_eq!(report.before_version, 10);
+    assert_eq!(report.after_version, 10);
     assert!(report.pending.is_empty(), "{report:?}");
     assert!(report.applied.is_empty(), "{report:?}");
     assert!(report.backup.is_none(), "空操作不应再生成备份：{report:?}");

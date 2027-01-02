@@ -1975,7 +1975,7 @@ async fn ac4_circuit_half_open_probe_recovers_after_cooldown() {
 
 // ─── AC-5：用量、计费与审计 ──────────────────────────────────────────────────
 
-/// AC-5：用量库迁移到当前版本 9（接 #279 v9），`usage_events` 含 v8 两可空列与 `mcp_tool_calls` 明细表。
+/// AC-5：用量库迁移到当前版本 10（接 #279 v9 与 #280 v10），`usage_events` 含 v8 两可空列与 `mcp_tool_calls` 明细表。
 #[tokio::test]
 async fn ac5_usage_migration_adds_columns_and_detail_table_at_version_9() {
     let stores = migrate_legacy_stores("ac5-migrate").await;
@@ -1986,8 +1986,8 @@ async fn ac5_usage_migration_adds_columns_and_detail_table_at_version_9() {
     );
     assert_eq!(
         store_version(&stores.outcome.report, "usage"),
-        Some(9),
-        "用量库迁移应到版本 9（含 #352 v8 与 #279 v9）: {}",
+        Some(10),
+        "用量库迁移应到版本 10（含 #352 v8、#279 v9 与 #280 v10）: {}",
         stores.outcome.report
     );
     let columns = column_names(&stores.usage, "usage_events").await;

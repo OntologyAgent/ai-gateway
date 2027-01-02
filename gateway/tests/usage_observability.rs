@@ -831,6 +831,9 @@ async fn ac3_new_fields_do_not_leak_secrets_or_bodies() {
         "status_code",
         "upstream_attempts",
         "circuit_probe",
+        // #280 末尾追加：密钥归属类别与密钥项目（C-1、C-2、C-4）。
+        "key_type",
+        "key_project_id",
     ];
     for fact in [&fact1, &fact2] {
         let mut keys: Vec<&str> = fact
@@ -842,7 +845,10 @@ async fn ac3_new_fields_do_not_leak_secrets_or_bodies() {
         keys.sort_unstable();
         let mut expected = expected_keys.clone();
         expected.sort_unstable();
-        assert_eq!(keys, expected, "事件字段只能比既有字段多这两个：{fact}");
+        assert_eq!(
+            keys, expected,
+            "事件字段集合应与固定契约一致（含 #279 与 #280 追加字段）：{fact}"
+        );
         assert!(
             fact["upstream_attempts"].is_u64(),
             "尝试次数必须是整数：{fact}"
@@ -1066,7 +1072,7 @@ async fn ac1_usage_v9_migration_adds_columns_without_backfill() {
         .as_array()
         .and_then(|stores| stores.iter().find(|s| s["store"] == json!("usage")))
         .unwrap_or_else(|| panic!("报告缺少 usage：{report}"));
-    assert_eq!(store["after_version"], json!(9), "{store}");
+    assert_eq!(store["after_version"], json!(10), "{store}");
 
     let cols = table_columns(&path, "usage_events").await;
     let names: Vec<&str> = column_names(&cols);
@@ -1078,10 +1084,20 @@ async fn ac1_usage_v9_migration_adds_columns_without_backfill() {
         names.contains(&"circuit_probe"),
         "缺 circuit_probe：{names:?}"
     );
+    assert!(names.contains(&"key_type"), "缺 key_type：{names:?}");
+    assert!(
+        names.contains(&"key_project_id"),
+        "缺 key_project_id：{names:?}"
+    );
     assert_eq!(
-        &names[names.len() - 2..],
-        &["upstream_attempts", "circuit_probe"],
-        "新列追加在末尾：{names:?}"
+        &names[names.len() - 4..],
+        &[
+            "upstream_attempts",
+            "circuit_probe",
+            "key_type",
+            "key_project_id"
+        ],
+        "v9/v10 新列依次追加在末尾：{names:?}"
     );
     for (name, kind, nullable) in &cols {
         if name == "upstream_attempts" {

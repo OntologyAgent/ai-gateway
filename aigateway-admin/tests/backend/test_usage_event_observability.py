@@ -53,17 +53,21 @@ EXPECTED_COLUMNS = LEGACY_COLUMNS + [
     "project_source",
     "application_source",
     "tool_source",
+    "key_type",
+    "key_project_id",
 ]
 
 PROBE_VALUES = {"recovered", "unrecovered", "reopened"}
 SOURCE_VALUES = {None, "key", "request"}
+KEY_TYPES = {"personal", "team_member", "team", "service_account", "agent"}
 
 
 def _create_usage_db(path: Path, with_new_columns: bool) -> None:
     conn = sqlite3.connect(path)
     extra = (
         ", mcp_tool_calls INTEGER, mcp_rounds INTEGER, upstream_attempts INTEGER, circuit_probe TEXT, "
-        "project_source TEXT, application_source TEXT, tool_source TEXT"
+        "project_source TEXT, application_source TEXT, tool_source TEXT, "
+        "key_type TEXT, key_project_id TEXT"
         if with_new_columns
         else ""
     )
@@ -118,10 +122,10 @@ def _create_usage_db(path: Path, with_new_columns: bool) -> None:
         )
     if with_new_columns:
         rows = [
-            ("req-new-probe", now, 200, 2, "recovered", 10, 5, "request", "key", None),
-            ("req-new-zero", now, 503, 0, None, None, None, None, None, None),
-            ("req-new-unrecovered", now, 200, 1, "unrecovered", 3, 4, "key", "key", "request"),
-            ("req-new-reopened", now, 502, 1, "reopened", None, None, "request", None, "key"),
+            ("req-new-probe", now, 200, 2, "recovered", 10, 5, "request", "key", None, "personal", "p-key-1"),
+            ("req-new-zero", now, 503, 0, None, None, None, None, None, None, "team", None),
+            ("req-new-unrecovered", now, 200, 1, "unrecovered", 3, 4, "key", "key", "request", "service_account", "p-key-3"),
+            ("req-new-reopened", now, 502, 1, "reopened", None, None, "request", None, "key", "agent", "p-key-4"),
         ]
         for (
             request_id,
@@ -134,14 +138,16 @@ def _create_usage_db(path: Path, with_new_columns: bool) -> None:
             project_source,
             application_source,
             tool_source,
+            key_type,
+            key_project_id,
         ) in rows:
             conn.execute(
                 "INSERT INTO usage_events (request_id, ts, org_id, org_kind, subject_kind, "
                 "subject_id, virtual_key_id, project_id, application_id, tool_id, model, "
                 "endpoint_id, status_code, tokens_in, tokens_out, cached_tokens, usage_state, "
                 "latency_ms, ttft_ms, mcp_tool_calls, mcp_rounds, upstream_attempts, circuit_probe, "
-                "project_source, application_source, tool_source) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "project_source, application_source, tool_source, key_type, key_project_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     request_id,
                     ts,
@@ -169,6 +175,8 @@ def _create_usage_db(path: Path, with_new_columns: bool) -> None:
                     project_source,
                     application_source,
                     tool_source,
+                    key_type,
+                    key_project_id,
                 ),
             )
     conn.commit()
@@ -242,11 +250,20 @@ class UsageEventObservabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(probe is None or probe in PROBE_VALUES, f"探测类别只能是固定枚举: {row}")
             for name in ("project_source", "application_source", "tool_source"):
                 self.assertIn(row[name], SOURCE_VALUES, f"{name} 只能是 key / request / null: {row}")
+            self.assertIn(row["key_type"], KEY_TYPES, f"key_type 只能是固定五类之一: {row}")
         self.assertEqual(rows["req-new-probe"]["upstream_attempts"], 2)
         self.assertEqual(rows["req-new-probe"]["circuit_probe"], "recovered")
         self.assertEqual(rows["req-new-probe"]["project_source"], "request")
         self.assertEqual(rows["req-new-probe"]["application_source"], "key")
         self.assertIsNone(rows["req-new-probe"]["tool_source"])
+        self.assertEqual(rows["req-new-probe"]["key_type"], "personal")
+        self.assertEqual(rows["req-new-probe"]["key_project_id"], "p-key-1")
+        self.assertEqual(rows["req-new-zero"]["key_type"], "team")
+        self.assertIsNone(rows["req-new-zero"]["key_project_id"])
+        self.assertEqual(rows["req-new-unrecovered"]["key_type"], "service_account")
+        self.assertEqual(rows["req-new-unrecovered"]["key_project_id"], "p-key-3")
+        self.assertEqual(rows["req-new-reopened"]["key_type"], "agent")
+        self.assertEqual(rows["req-new-reopened"]["key_project_id"], "p-key-4")
         self.assertIsNone(rows["req-new-zero"]["project_source"])
         self.assertEqual(rows["req-new-unrecovered"]["project_source"], "key")
         self.assertEqual(rows["req-new-unrecovered"]["tool_source"], "request")
@@ -275,6 +292,8 @@ class UsageEventObservabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["project_source"], "request")
         self.assertEqual(event["application_source"], "key")
         self.assertIsNone(event["tool_source"])
+        self.assertEqual(event["key_type"], "personal")
+        self.assertEqual(event["key_project_id"], "p-key-1")
 
         zero = await self.client.get("/api/usage/events/by-request/req-new-zero")
         self.assertEqual(zero.status_code, 200, zero.text)
@@ -282,6 +301,8 @@ class UsageEventObservabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(zero_event["upstream_attempts"], 0)
         self.assertIsNone(zero_event["circuit_probe"])
         self.assertIsNone(zero_event["project_source"])
+        self.assertEqual(zero_event["key_type"], "team")
+        self.assertIsNone(zero_event["key_project_id"])
 
         reopened = await self.client.get("/api/usage/events/by-request/req-new-reopened")
         self.assertEqual(reopened.status_code, 200, reopened.text)
@@ -299,6 +320,8 @@ class UsageEventObservabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(row["circuit_probe"], "历史缺失不得伪造探测类别")
             for name in ("project_source", "application_source", "tool_source"):
                 self.assertIsNone(row[name], f"老库缺 {name} 列必须按 null 返回，不得伪造归属来源")
+            self.assertIsNone(row["key_type"], "老库缺 key_type 列必须按 null 返回，不得猜类别")
+            self.assertIsNone(row["key_project_id"], "老库缺 key_project_id 列必须按 null 返回")
 
             by_request = await self.client.get("/api/usage/events/by-request/req-old-legacy")
             self.assertEqual(by_request.status_code, 200, by_request.text)
@@ -309,6 +332,8 @@ class UsageEventObservabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(event["project_source"])
             self.assertIsNone(event["application_source"])
             self.assertIsNone(event["tool_source"])
+            self.assertIsNone(event["key_type"])
+            self.assertIsNone(event["key_project_id"])
 
     async def test_chat_usage_events_tool_returns_new_fields_and_updated_description(self):
         result = chat_tools.tool_usage_events({"window_hours": 24, "limit": 10})
@@ -321,9 +346,13 @@ class UsageEventObservabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(probe["project_source"], "request")
         self.assertEqual(probe["application_source"], "key")
         self.assertIsNone(probe["tool_source"])
+        self.assertEqual(probe["key_type"], "personal")
+        self.assertEqual(probe["key_project_id"], "p-key-1")
         zero = rows["req-new-zero"]
         self.assertEqual(zero["upstream_attempts"], 0)
         self.assertIsNone(zero["circuit_probe"])
+        self.assertEqual(zero["key_type"], "team")
+        self.assertIsNone(zero["key_project_id"])
 
         declarations = {item["name"]: item for item in chat_tools.DECLARATIONS}
         usage_events = declarations["usage_events"]

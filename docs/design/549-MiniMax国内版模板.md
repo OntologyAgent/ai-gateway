@@ -1,6 +1,6 @@
 # 549 MiniMax 接入方模板补齐国内版
 
-- 关联议题：#549（缺陷，P2，v0.4.0）；被审故事正文规范化 SHA-256 `441ca395536570325e5430825d1848001bdaa242379961be223fbb7a1f167aa7`（story-review PASS 8308962646、状态评论 8308983878）。
+- 关联议题：#549（缺陷，P2，v0.4.0）；被审故事正文规范化 SHA-256 `b7ab3566f5c934a53081f9072480f59843fd5ed9920b758c444d0ef798f42d87`（story-review 修订复审第 3 轮 PASS 8309369203；AC-1/AC-3 已按产品总监确认第 7 项修订为「名称区分 + 模板卡片/目录官网与取 Key 链接 + README 文档说明，不要求模板内说明字段」，原 PASS 8308962646 绑定正文 `441ca395…` 已被修订替代）。
 - 产品总监书面确认：2027-01-02T22:35:52+08:00，设计确认清单 1~10 逐项确认（确认评论 https://github.com/OntologyAgent/ai-gateway/issues/549#issuecomment-8309191792 ，清单 https://github.com/OntologyAgent/ai-gateway/issues/549#issuecomment-8309167672 ）：只补标准 API 国内版；新增 `minimax-cn` / `MiniMax 国内版`，既有 `minimax` 仅改名 `MiniMax 国际版`、JSON 国内版在前；`minimax-coding` 不改名；字段按清单（含 Anthropic 端点与推导的 `/v1/models` 待实测）；国内版 `default_models` 列官方 5 个、接受国内外 5/2 差异；AC-2 判定按 2xx 且非空 `models`、集合对照 2027-01-02 官方摘录、不一致停下报产品经理；不改模板结构/前端；README 与总数断言同步；其他厂商不改；计价模板另开 #552。
 - 核对基准：`origin/main` `5b912f32f82603e117b0990c756f5d39004ed185`（2027-01-02 fetch 最新，含 #544 合并 #548；`gateway/provider-presets.json` 仍为 14 个模板）。
 - 适用规范：[rust.md](../conventions/rust.md)（`gateway/src/presets.rs` 模板目录数据与校验）、[clean-code.md](../conventions/clean-code.md)；不改前端，`frontend.md` 不适用；不改管理面后端，`admin-python.md` 不适用。预期偏离：无（模板仍为数据驱动，校验与代码零改动）。
@@ -27,7 +27,7 @@
 
 - 字段补齐：国内版 `family: MiniMax`、`category: official`、`icon_key: minimax`、`brand_color: #FF4D2A`、`website` 与 `api_key_url` 均为 `https://platform.minimax.cn`；`data_sources` 用国内官方页 `price: https://platform.minimax.cn/docs/pricing/overview` 与 `model: https://platform.minimax.cn/docs/api-reference/text-openai-api`（满足非 `custom` 模板必须登记来源的校验）。国际版 `website`/`api_key_url` 与 `data_sources` 保持 `platform.minimax.io`。
 - `/v1/models` 路径官方页面未列，按既有获取模型实现（`GET models_url` + Bearer 解析 `data[].id`）与既有国际版模板 `https://api.minimax.io/v1/models` 对称推导，标为待国内有效 Key 实测验证项；不臆造。
-- 不新增模板说明字段、不改前端与对话线：以模板名称、各自官网/取 Key 链接、以及文档说明「国内/国际域名不同、密钥需与地区匹配使用」承载 AC-1 的说明要求。
+- 不新增模板内说明字段、不改前端与对话线（AC-1 已按产品总监确认第 7 项修订）：模板卡片只显示名称与协议面，名称明确区分「MiniMax 国内版」与「MiniMax 国际版」；模板的官网与取 Key 链接（`website`/`api_key_url`）随目录提供并在向导第二步预填展示（`platform.minimax.cn` 对 `platform.minimax.io`）；网关与管理面 README 文档说明两者地址不同、密钥需与版本匹配使用。
 
 ### 二、文档与自动化同步清单（AC-1、AC-3）
 
@@ -42,7 +42,7 @@
 
 ### 四、双线操作设计检查
 
-- 页面路径：管理面新建接入方向导第一步「官方」页签出现相邻的「MiniMax 国内版」「MiniMax 国际版」卡片，第二步填国内有效 Key 后点「获取模型列表」；已有接入方详情用「同步模型」/「管理模型」。模板卡片只显示名称与协议面，官网与取 Key 链接在第二步预填。
+- 页面路径：管理面新建接入方向导第一步「官方」页签出现相邻的「MiniMax 国内版」「MiniMax 国际版」卡片，第二步填国内有效 Key 后点「获取模型列表」；已有接入方详情用「同步模型」/「管理模型」。模板卡片只显示名称与协议面，目录模板的官网与取 Key 链接在第二步预填展示。
 - 对话路径：不涉及模板管理，不新增对话工具，不改对话表单与文案；对话不可用时页面仍是完整入口。
 - 共用：两线共用同一模板目录 `GET /admin/presets`、同一网关获取模型实现与现有权限（`config.read`/`config.write`/`probe.run` 不变），不新开旁路。
 
@@ -78,7 +78,7 @@
 
 | 验收条件 | 落点与验证方式 |
 | --- | --- |
-| AC-1 | 模板目录对照：核对 `GET /admin/presets` 与 `gateway/provider-presets.json` 同时含 `minimax-cn`（`MiniMax 国内版`，`api.minimax.cn`）与 `minimax`（`MiniMax 国际版`，`api.minimax.io`），字段与上表及官方摘录逐项一致，`minimax-coding` 与其他 12 个模板改前改后不变；页面人工验收：打开 `/providers` 新增接入方，官方页签可见相邻两张 MiniMax 卡片且名称区分国内版/国际版，进入第二步核对预填官网/取 Key 链接分别指向 `platform.minimax.cn` 与 `platform.minimax.io`；核对网关/管理面 README 的模板数量（15）与国内/国际地址、密钥需匹配说明；核对模板与文档无真实凭据。 |
+| AC-1 | 模板目录对照：核对 `GET /admin/presets` 与 `gateway/provider-presets.json` 同时含 `minimax-cn`（`MiniMax 国内版`，`api.minimax.cn`）与 `minimax`（`MiniMax 国际版`，`api.minimax.io`），字段与上表及官方摘录逐项一致（含 `website`/`api_key_url` 与 `data_sources`），`minimax-coding` 与其他 12 个模板改前改后不变；页面人工验收：打开 `/providers` 新增接入方，官方页签可见相邻两张 MiniMax 卡片且名称区分国内版/国际版、卡片只显示名称与协议面（不要求模板内说明字段），进入第二步核对预填官网/取 Key 链接分别指向 `platform.minimax.cn` 与 `platform.minimax.io`；核对网关/管理面 README 的模板数量（15）与国内/国际地址、密钥需匹配说明；核对模板与文档无真实凭据。 |
 | AC-2 | 获取模型实测：测试环境用受控国内版有效 Key（仅环境变量/进程内存）选国内版模板执行「获取模型列表」，核对接口返回 2xx 且 `models` 非空、成功展示模型列表，模型集合与 2027-01-02 官方摘录 5 个一致（不一致按证据停下报产品经理）；错误 Key 给可读认证失败提示且不泄露 Key；错配对照按等效证明核对国际版模板仍指向国际域名并可对照既有错配失败证据；保存脱敏证据与敏感扫描 0 命中。 |
 | AC-3 | 回归对照：其他 12 个模板与 `minimax`（仅名称变更）、`minimax-coding` 的字段与行为逐项对照不变；国际版模板仍可正常选择、地址仍指向 `api.minimax.io`；无接入方模板管理权限账号仍被既有权限拒绝、权限矩阵与路由未改；不改数据面认证/转发与库结构；模板与文档不出现真实凭据；历史临时目录按测试方案自清。 |
 | 独立验收 | 汇总 AC-1 至 AC-3 证据：国内/国际模板并存且区分清楚、国内有效 Key 获取模型成功且列表对照官方摘录、错配与无权限行为清晰、其他模板与既有能力不回归、无凭据泄露。 |
@@ -101,7 +101,8 @@
 
 ## 检索证据
 
-- gh | `gh issue view 549 --json title,body,labels,milestone,comments` | GitHub Issues | 正文 AC-1 至 AC-3、不做什么与依赖风险；故事审核 PASS 8308962646、状态评论 8308983878；正文规范化 SHA-256 `441ca395536570325e5430825d1848001bdaa242379961be223fbb7a1f167aa7` | 2027-01-02
+- gh | `gh issue view 549 --json title,body,labels,milestone,comments` | GitHub Issues | 修订后正文 AC-1 至 AC-3、不做什么与依赖风险（AC-1/AC-3 已按产品总监确认第 7 项改为名称区分 + 模板卡片/目录官网与取 Key 链接 + README 文档说明、不要求模板内说明字段）；修订复审第 3 轮 PASS 8309369203；正文规范化 SHA-256 `b7ab3566f5c934a53081f9072480f59843fd5ed9920b758c444d0ef798f42d87` | 2027-01-02
+- gh | `gh api repos/OntologyAgent/ai-gateway/issues/comments/8309322064`、`/8309341487`、`/8309369203` | GitHub Issues | design-review 首审 FAIL 唯一原因故事 AC-1「模板说明」与产品总监确认第 7 项不一致；产品经理按第 7 项修订 AC-1/AC-3，story-review 修订复审第 3 轮 PASS，设计主体无需因故事修订改动 | 2027-01-02
 - gh | `gh api repos/OntologyAgent/ai-gateway/issues/comments/8309167672`、`8309191792` | GitHub Issues | 设计确认清单 1~10 与产品总监逐项书面确认（只补标准 API 国内版、`minimax-cn` 命名与排序、字段与 5 个模型、AC-2 判定、不改结构/前端、文档同步、其他厂商不改、#552 边界） | 2027-01-02
 - gh | `gh issue view 552 --json title,body,labels,state` | GitHub Issues | #552 跟踪官方计价草案模板 MiniMax 条目未覆盖 `minimax-cn`，P2、v0.4.0、规划中，不阻塞 #549 | 2027-01-02
 - WebFetch | `https://platform.minimax.cn/docs/api-reference/text-openai-api` | MiniMax 国内官方文档 | Base URL `https://api.minimax.cn/v1`，模型 `MiniMax-M4`、`MiniMax-M4-Highspeed`、`MiniMax-M3.1-Flash`、`MiniMax-M3`、`DeepSeek-Flash`；未列模型列表接口与 Anthropic 端点 | 2027-01-02

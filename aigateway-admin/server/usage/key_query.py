@@ -40,6 +40,24 @@ _KEY_OWNERSHIP_COLUMNS = (
 )
 # #98：默认归属三列老库可能没有，按可选列读；缺列以 NULL 返回，不拦读取。
 _DEFAULT_ATTRIBUTION_COLUMNS = ("default_project_id", "default_application_id", "default_tool_id")
+# #551：organizations.name 与 users.name 同属可选列；缺列时分别省略 org_name 键与回退用户展示名。
+_USER_SUBJECT_NAME_SELECT = "COALESCE(u.display_name, u.name, u.login_name, u.id)"
+_USER_SUBJECT_NAME_FALLBACK_SELECT = "COALESCE(u.display_name, u.login_name, u.id)"
+
+
+def optional_key_select(main, conn) -> dict[str, str]:
+    """密钥读取面（列表与详情共用）的可选列 SQL 片段：只探测 organizations.name 与 users.name。"""
+    org_name = (
+        ", o.name AS org_name"
+        if "name" in main._optional_columns(conn, "organizations", ("name",))
+        else ""
+    )
+    user_subject_name = (
+        _USER_SUBJECT_NAME_SELECT
+        if "name" in main._optional_columns(conn, "users", ("name",))
+        else _USER_SUBJECT_NAME_FALLBACK_SELECT
+    )
+    return {"org_name": org_name, "user_subject_name": user_subject_name}
 
 
 class KeyListError(Exception):
@@ -279,8 +297,8 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
                     WHEN k.agent_id IS NOT NULL THEN a.enabled
                     ELSE t.enabled END AS subject_enabled,
                COALESCE(k.organization_id, t.organization_id) AS org_id,
-               o.kind AS org_kind, o.enabled AS org_enabled, o.name AS org_name,
-               CASE WHEN k.user_id IS NOT NULL THEN COALESCE(u.display_name, u.name, u.login_name, u.id)
+               o.kind AS org_kind, o.enabled AS org_enabled{org_name},
+               CASE WHEN k.user_id IS NOT NULL THEN {user_subject_name}
                     WHEN k.agent_id IS NOT NULL THEN COALESCE(a.name, a.id)
                     ELSE COALESCE(t.name, t.team_alias, t.id) END AS subject_name{key_columns}
         FROM virtual_keys k
@@ -304,9 +322,12 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
                 conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS + _DEFAULT_ATTRIBUTION_COLUMNS
             )
             key_columns = main._select_columns("k", key_columns_present)
+            selectors = optional_key_select(main, conn)
             rows = [
                 dict(r)
-                for r in conn.execute(sql.format(key_columns=key_columns)).fetchall()
+                for r in conn.execute(
+                    sql.format(key_columns=key_columns, **selectors)
+                ).fetchall()
             ]
             status_maps = main._load_key_status_maps(conn)
             if status_maps is None:

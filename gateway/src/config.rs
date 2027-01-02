@@ -19,6 +19,7 @@ use subtle::ConstantTimeEq;
 use url::{Host, Url};
 
 use crate::edge::EdgePolicy;
+use crate::identity::adapter::{StoreConfigError, StoreConfigRegistry};
 use crate::secret::SecretString;
 
 /// 默认监听地址（`GATEWAY_LISTEN_ADDR` 未设置时）。
@@ -47,6 +48,8 @@ pub enum ConfigError {
     InvalidNumber(&'static str),
     /// 枚举类配置写了不支持的值。只报变量名与支持的值，不回显输入。
     InvalidChoice(&'static str),
+    /// 存储类型或其连接配置错误：安全文案由存储配置描述符给出。
+    Store(StoreConfigError),
     /// 浏览器来源白名单里有非法来源（只报变量名，不回显值）。
     InvalidOrigin(&'static str),
 }
@@ -75,7 +78,8 @@ impl fmt::Display for ConfigError {
                 f,
                 "{var} must be a non-negative integer (timeouts must be greater than 0)"
             ),
-            Self::InvalidChoice(var) => write!(f, "{var} must be one of: sqlite, redis"),
+            Self::InvalidChoice(var) => write!(f, "{var} must be one of: log, sqlite, both"),
+            Self::Store(err) => write!(f, "{err}"),
             Self::InvalidOrigin(var) => write!(
                 f,
                 "{var} must be a comma-separated list of http(s) origins (scheme://host[:port])"
@@ -187,22 +191,66 @@ pub struct Config {
     pub cors_origins: Vec<String>,
 }
 
-/// 主题1：身份存储配置，按存储类型分。将来加存储只加变体，语义层与入口都不动。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeysStoreConfig {
-    /// 只读 SQLite 文件。
-    Sqlite { path: PathBuf },
-    /// Redis（接缝：本版本未实现，选中即启动失败）。
-    Redis,
+/// 主题1：身份存储配置：存储类型 id + 该类型的不透明连接信息。
+///
+/// 存储类型 id 与连接信息的读取、校验都由适配器描述符提供，共享配置只负责选择与透传。
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeysStoreConfig {
+    kind: &'static str,
+    connection: KeysStoreConnection,
 }
 
 impl KeysStoreConfig {
+    pub(crate) fn new(kind: &'static str, connection: KeysStoreConnection) -> Self {
+        Self { kind, connection }
+    }
+
     /// 只暴露类型名，不暴露路径或将来的连接串（`Debug` 与日志共用）。
     pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Sqlite { .. } => "sqlite",
-            Self::Redis => "redis",
-        }
+        self.kind
+    }
+
+    /// 该类型描述符校验后的连接信息；共享配置不解释其形状。
+    pub(crate) fn connection(&self) -> &KeysStoreConnection {
+        &self.connection
+    }
+}
+
+impl fmt::Debug for KeysStoreConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeysStoreConfig")
+            .field("kind", &self.kind)
+            .finish()
+    }
+}
+
+/// 某存储适配器校验后的连接信息（不透明键值对：连接项名 → 去空白后的值）。
+///
+/// 只由适配器描述符构造与读取；`Debug` 只列连接项名，不输出任何值。
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeysStoreConnection {
+    entries: Vec<(&'static str, String)>,
+}
+
+impl KeysStoreConnection {
+    pub(crate) fn new(entries: Vec<(&'static str, String)>) -> Self {
+        Self { entries }
+    }
+
+    pub(crate) fn value(&self, item: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(name, _)| *name == item)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+impl fmt::Debug for KeysStoreConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&'static str> = self.entries.iter().map(|(name, _)| *name).collect();
+        f.debug_struct("KeysStoreConnection")
+            .field("items", &names)
+            .finish()
     }
 }
 
@@ -239,12 +287,13 @@ pub struct EnvItem {
     pub secret: bool,
 }
 
-/// 网关启动后读取的全部环境变量，按名字排序。
+/// 共享运行配置项，按名字排序；各存储适配器自己的连接项由注册表聚合。
 ///
+/// 聚合清单由 [`env_items_for`] 产出：共享项 + 全部适配器描述符声明的连接项。
 /// 一个不漏、一个不多都由测试守着：`env_items_tests` 会扫 `src/` 下源码里出现的变量名。
 /// 登记里各接入点引用的凭证变量（`providers.credential_ref`）是数据驱动的名字，不在这张表里，
 /// 由 `Registry::credential_refs` 单独报。编译期的 `GATEWAY_BUILD_COMMIT` 不是运行配置。
-pub const ENV_ITEMS: &[EnvItem] = &[
+const SHARED_ENV_ITEMS: &[EnvItem] = &[
     EnvItem {
         name: "AGW_KEK",
         description: "上游密钥的总钥匙（64 位十六进制）；库里存的密文靠它解开",
@@ -303,12 +352,6 @@ pub const ENV_ITEMS: &[EnvItem] = &[
         name: "GATEWAY_CORS_ORIGINS",
         description:
             "允许浏览器直连网关的来源白名单（逗号分隔的 scheme://host[:port]）；不设则关闭 CORS",
-        required: false,
-        secret: false,
-    },
-    EnvItem {
-        name: "GATEWAY_KEYS_SQLITE_PATH",
-        description: "密钥库路径；GATEWAY_KEYS_STORE 为 sqlite 时必需",
         required: false,
         secret: false,
     },
@@ -392,6 +435,16 @@ pub const ENV_ITEMS: &[EnvItem] = &[
     },
 ];
 
+/// 运行配置项聚合清单：共享运行配置项 + 注册表内各存储描述符声明的连接项，
+/// 按名称排序、去重。`/admin/config` 与防漂移测试读同一份聚合源。
+pub fn env_items_for(registry: &StoreConfigRegistry) -> Vec<EnvItem> {
+    let mut items = SHARED_ENV_ITEMS.to_vec();
+    items.extend(registry.connection_items());
+    items.sort_by_key(|item| item.name);
+    items.dedup_by_key(|item| item.name);
+    items
+}
+
 /// 已配置 = 设置了且不是空白。只返回布尔：值在这一行就被丢掉，不可能再进响应。
 fn is_configured(value: Option<std::ffi::OsString>) -> bool {
     value.is_some_and(|v| !v.to_string_lossy().trim().is_empty())
@@ -434,27 +487,11 @@ impl Config {
         let upstream_api_key = read_secret(get, "DEEPSEEK_API_KEY")?;
         // 管理面独立令牌：未设置 = 管理只读接口整体关闭。
         let admin_token = read_admin_token(get)?;
-        // 主题1：身份存储按类型选择。`sqlite` 需要路径；`redis` 是接缝（本版本未实现）。
-        // 这里只读配置，不打开存储——打开与探测在装配点做。
-        let keys_store = match read_optional(get, "GATEWAY_KEYS_STORE", ConfigError::InvalidChoice)?
-        {
-            None => None,
-            Some(raw) => match raw.trim() {
-                "sqlite" => {
-                    let path = read_optional(get, "GATEWAY_KEYS_SQLITE_PATH", ConfigError::Empty)?
-                        .ok_or(ConfigError::Missing("GATEWAY_KEYS_SQLITE_PATH"))?;
-                    let path = path.trim();
-                    if path.is_empty() {
-                        return Err(ConfigError::Empty("GATEWAY_KEYS_SQLITE_PATH"));
-                    }
-                    Some(KeysStoreConfig::Sqlite {
-                        path: PathBuf::from(path),
-                    })
-                }
-                "redis" => Some(KeysStoreConfig::Redis),
-                _ => return Err(ConfigError::InvalidChoice("GATEWAY_KEYS_STORE")),
-            },
-        };
+        // 主题1：共享配置只选择存储类型并透传该类型的不透明连接信息；连接项读取、校验与
+        // 失败文案由注册表内对应存储描述符提供。这里只读配置，不打开存储——打开与探测在装配点做。
+        let keys_store = StoreConfigRegistry::production()
+            .resolve_keys_store(get)
+            .map_err(ConfigError::Store)?;
 
         if gateway_token
             .expose()
@@ -1250,18 +1287,21 @@ mod tests {
             ("GATEWAY_KEYS_SQLITE_PATH", "  /tmp/keys.db  "),
         ]))
         .unwrap();
+        let store = c.keys_store.as_ref().expect("应声明 sqlite 存储");
+        assert_eq!(store.kind(), "sqlite");
         assert_eq!(
-            c.keys_store,
-            Some(KeysStoreConfig::Sqlite {
-                path: PathBuf::from("/tmp/keys.db")
-            })
+            store.connection().value("GATEWAY_KEYS_SQLITE_PATH"),
+            Some("/tmp/keys.db")
         );
     }
     /// `sqlite` 但没给路径 → 配置错误，只报变量名。
     #[test]
     fn sqlite_store_without_path_is_rejected_by_name_only() {
         let err = cfg(&with_valid(&[("GATEWAY_KEYS_STORE", "sqlite")])).unwrap_err();
-        assert_eq!(err, ConfigError::Missing("GATEWAY_KEYS_SQLITE_PATH"));
+        assert_eq!(
+            err.to_string(),
+            "GATEWAY_KEYS_SQLITE_PATH is required but not set"
+        );
 
         for blank in ["", "   "] {
             let err = cfg(&with_valid(&[
@@ -1269,21 +1309,31 @@ mod tests {
                 ("GATEWAY_KEYS_SQLITE_PATH", blank),
             ]))
             .unwrap_err();
-            assert_eq!(err, ConfigError::Empty("GATEWAY_KEYS_SQLITE_PATH"));
+            assert_eq!(
+                err.to_string(),
+                "GATEWAY_KEYS_SQLITE_PATH is required to be a non-empty value"
+            );
+            assert!(!err.to_string().contains(blank) || blank.is_empty());
         }
     }
     /// `redis` 是接缝：配置层接受，选中即由装配点启动失败。
     #[test]
     fn redis_store_is_accepted_as_seam() {
         let c = cfg(&with_valid(&[("GATEWAY_KEYS_STORE", "redis")])).unwrap();
-        assert_eq!(c.keys_store, Some(KeysStoreConfig::Redis));
+        assert_eq!(
+            c.keys_store.as_ref().map(KeysStoreConfig::kind),
+            Some("redis")
+        );
     }
     /// 未知存储类型 → 配置错误，只报变量名与支持的值，不回显输入。
     #[test]
     fn unknown_store_is_rejected_without_echoing_value() {
         for bad in ["mysql", "SQLITE", ""] {
             let err = cfg(&with_valid(&[("GATEWAY_KEYS_STORE", bad)])).unwrap_err();
-            assert_eq!(err, ConfigError::InvalidChoice("GATEWAY_KEYS_STORE"));
+            assert_eq!(
+                err.to_string(),
+                "GATEWAY_KEYS_STORE must be one of: sqlite, redis"
+            );
             let msg = err.to_string();
             assert!(msg.contains("GATEWAY_KEYS_STORE"), "{msg}");
             assert!(msg.contains("sqlite") && msg.contains("redis"), "{msg}");
@@ -1352,7 +1402,14 @@ mod env_items_tests {
     use super::*;
     use std::path::Path;
 
-    /// 源码里出现、但不是运行配置的名字。每条都要写明理由，不许悄悄加。
+    /// 测试编译内的聚合清单：共享项 + 全部描述符（含仅测试编译的替身描述符），
+    /// 与源码扫描口径一致；生产 `/admin/config` 只聚合生产注册表。
+    fn test_items() -> Vec<EnvItem> {
+        let registry = crate::identity::adapter::StoreConfigRegistry::with_standin();
+        env_items_for(&registry)
+    }
+
+    /// 源码里出现、但不在清单聚合源里的名字。每条都要写明理由，不许悄悄加。
     const NOT_RUNTIME_CONFIG: [(&str, &str); 4] = [
         (
             "GATEWAY_BUILD_COMMIT",
@@ -1393,23 +1450,24 @@ mod env_items_tests {
         }
     }
 
-    /// 一个不漏：源码里任何地方提到的环境变量名，要么在清单里，要么在排除表里写明原因。
+    /// 一个不漏：源码里任何地方提到的环境变量名，要么在聚合清单里，要么在排除表里写明原因。
     #[test]
     fn every_env_name_in_source_is_declared_or_explained() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut source = String::new();
         source_text(&root, &mut source);
         assert!(source.len() > 10_000, "源码没读进来: {} 字节", source.len());
+        let items = test_items();
 
         for token in source.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
             if token.len() < 4 || !looks_like_env_name(token) {
                 continue;
             }
-            let declared = ENV_ITEMS.iter().any(|item| item.name == token);
+            let declared = items.iter().any(|item| item.name == token);
             let explained = NOT_RUNTIME_CONFIG.iter().any(|(name, _)| *name == token);
             assert!(
                 declared || explained,
-                "源码里出现了没登记的环境变量名 {token}：加进 ENV_ITEMS，或在排除表里写明原因"
+                "源码里出现了没登记的环境变量名 {token}：加进清单聚合源，或在排除表里写明原因"
             );
         }
     }
@@ -1420,7 +1478,7 @@ mod env_items_tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut source = String::new();
         source_text(&root, &mut source);
-        for item in ENV_ITEMS {
+        for item in test_items() {
             assert!(
                 source.contains(item.name),
                 "{} 在清单里，但源码里没有任何地方读它",
@@ -1431,7 +1489,8 @@ mod env_items_tests {
 
     #[test]
     fn items_are_sorted_unique_and_well_formed() {
-        let names: Vec<&str> = ENV_ITEMS.iter().map(|item| item.name).collect();
+        let items = test_items();
+        let names: Vec<&str> = items.iter().map(|item| item.name).collect();
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted, "按名字排序，界面上顺序稳定");
@@ -1442,7 +1501,7 @@ mod env_items_tests {
             "21 个运行配置项，少了就是漏了: {}",
             names.len()
         );
-        for item in ENV_ITEMS {
+        for item in &items {
             assert!(
                 item.name
                     .chars()
@@ -1453,10 +1512,7 @@ mod env_items_tests {
             assert!(!item.description.trim().is_empty(), "{} 缺说明", item.name);
         }
         for name in ["GATEWAY_TOKEN", "DEEPSEEK_API_KEY"] {
-            let item = ENV_ITEMS
-                .iter()
-                .find(|item| item.name == name)
-                .expect("必需项");
+            let item = items.iter().find(|item| item.name == name).expect("必需项");
             assert!(item.required && item.secret, "{name} 是必需的密钥");
         }
     }
@@ -1470,3 +1526,6 @@ mod env_items_tests {
         assert!(is_configured(Some("x".into())));
     }
 }
+
+#[cfg(test)]
+mod keys_store_286_tests;

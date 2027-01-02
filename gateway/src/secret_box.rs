@@ -11,7 +11,7 @@ use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use sha2::{Digest, Sha256};
 
-/// 总钥匙的环境变量名。防漂移测试会扫源码，两个名字都必须在 `config::ENV_ITEMS` 里登记。
+/// 总钥匙的环境变量名。防漂移测试会扫源码，两个名字都必须登记在运行配置项聚合清单里。
 pub const KEK_ENV: &str = "AGW_KEK";
 pub const KEK_FILE_ENV: &str = "AGW_KEK_FILE";
 

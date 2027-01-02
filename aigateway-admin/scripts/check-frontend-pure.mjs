@@ -1,5 +1,10 @@
+// 前端纯函数测试入口：自动发现并逐个导入 tests/frontend/ 下全部普通 .test.mjs 文件。
+// 命名约定：tests/frontend/ 下以 .test.mjs 结尾的普通文件自动纳入；helper/fixture 不得使用 .test.mjs 后缀（如 xxx.helper.mjs）。
+// 本文件自带用例（formValidation、time）在自动发现测试之后注册；发现 0 个文件、读目录或导入失败直接非零退出，不吞错。
 import test from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   ITEM_ID_RE,
@@ -11,123 +16,21 @@ import {
   parseJsonObjectField,
 } from "../src/lib/formValidation.ts";
 import { utcStamp, utcStampOrDash } from "../src/lib/time.ts";
+import { discoverFrontendPureTests } from "./frontend-pure-discovery.mjs";
 
-import "../tests/frontend/money.test.mjs";
-import "../tests/frontend/unsavedChanges.test.mjs";
-import "../tests/frontend/dateTimePicker.test.mjs";
-import "../tests/frontend/identity.test.mjs";
-import "../tests/frontend/quotaForm.test.mjs";
-import "../tests/frontend/quotaDisplay.test.mjs";
-import "../tests/frontend/catalog.test.mjs";
-import "../tests/frontend/batch.test.mjs";
-import "../tests/frontend/impact.test.mjs";
-import "../tests/frontend/modelGroupImpact.test.mjs";
-import "../tests/frontend/playgroundProtocols.test.mjs";
-import "./../tests/frontend/playgroundHandoff.test.mjs";
-import "./../tests/frontend/playgroundTrace.test.mjs";
-import "../tests/frontend/tabsUsage.test.mjs";
-import "../tests/frontend/pricingLookup.test.mjs";
-import "../tests/frontend/providerModelSync.test.mjs";
-import "../tests/frontend/onboarding.test.mjs";
-import "../tests/frontend/invitations.test.mjs";
-import "../tests/frontend/invitationRetry543.test.mjs";
-import "../tests/frontend/sso.test.mjs";
-import "../tests/frontend/providerBalance.test.mjs";
-import "../tests/frontend/presets.test.mjs";
-import "../tests/frontend/providerWizardTabs.test.mjs";
-import "../tests/frontend/subscriptions.test.mjs";
-import "../tests/frontend/uiTypography.test.mjs";
-import "../tests/frontend/uiColorTokens.test.mjs";
-import "../tests/frontend/uiRadii.test.mjs";
-import "../tests/frontend/uiA11yRules.test.mjs";
-import "../tests/frontend/a2ui.test.mjs";
-import "../tests/frontend/a2uiTruncationDiagnostics.test.mjs";
-import "../tests/frontend/trackingChat.test.mjs";
-import "../tests/frontend/chatFormOps.test.mjs";
-import "../tests/frontend/chatWriteBoundary.test.mjs";
-import "../tests/frontend/chatConfigForms.test.mjs";
-import "../tests/frontend/providerCredentialForm.test.mjs";
-import "../tests/frontend/providerCredentialDiagnostics.test.mjs";
-import "../tests/frontend/providerIconColor.test.mjs";
-import "../tests/frontend/providerWizardFlow.test.mjs";
-import "../tests/frontend/providerDisplayFields.test.mjs";
-import "../tests/frontend/chatErrorClosing.test.mjs";
-import "../tests/frontend/gatewayVersion.test.mjs";
-import "../tests/frontend/gatewayProxyError.test.mjs";
-import "../tests/frontend/systemInfo.test.mjs";
-import "../tests/frontend/pendingNotice.test.mjs";
-import "../tests/frontend/systemSchema.test.mjs";
-import "../tests/frontend/emptyEndpointsReload.test.mjs";
-import "../tests/frontend/providerModelManage.test.mjs";
-import "../tests/frontend/formChatParity.test.mjs";
-import "../tests/frontend/kimiSubscriptionModels.test.mjs";
-import "../tests/frontend/kimiMinimaxSubscriptionQuota.test.mjs";
-import "../tests/frontend/chatStreamStop.test.mjs";
-import "../tests/frontend/chatAlertsUsageEvents.test.mjs";
-import "../tests/frontend/chatLogs.test.mjs";
-import "../tests/frontend/unifiedWriteConfirm.test.mjs";
-import "../tests/frontend/accountBackupDualLine.test.mjs";
-import "../tests/frontend/identityKeyWriteForms.test.mjs";
-import "../tests/frontend/keyOwnershipSigning.test.mjs";
-import "../tests/frontend/userDirectoryTimeline.test.mjs";
-import "../tests/frontend/teamMember141.test.mjs";
-import "../tests/frontend/keyIssueOnce.test.mjs";
-import "../tests/frontend/dualLineWriteCoverage.test.mjs";
-import "../tests/frontend/keyDictionaryRefs.test.mjs";
-import "../tests/frontend/chatReadToolsCoverage.test.mjs";
-import "../tests/frontend/usageEventObservability.test.mjs";
-import "../tests/frontend/defaultAttribution.test.mjs";
-import "../tests/frontend/confirmCard.test.mjs";
-import "../tests/frontend/changePlanImpact.test.mjs";
-import "../tests/frontend/orgDisableImpact.test.mjs";
-import "../tests/frontend/keyReplayNoReissue.test.mjs";
-import "../tests/frontend/multiSegmentConfirm.test.mjs";
-import "../tests/frontend/chatSessionNotice.test.mjs";
-import "../tests/frontend/overviewMetrics.test.mjs";
-import "../tests/frontend/healthRollingSummary.test.mjs";
-import "../tests/frontend/usageTimezoneAutoRebuild.test.mjs";
-import "../tests/frontend/governanceReauth.test.mjs";
-import "../tests/frontend/mcpGovernance.test.mjs";
-import "../tests/frontend/endpointBasics.test.mjs";
-import "../tests/frontend/routePreviewDualLine.test.mjs";
-import "../tests/frontend/routingPolicyDualLine.test.mjs";
-import "../tests/frontend/routesOrder.test.mjs";
-import "../tests/frontend/endpointProbe.test.mjs";
-import "../tests/frontend/pulsoIconMigration.test.mjs";
-import "../tests/frontend/scriptSyntax.test.mjs";
-import "../tests/frontend/endpointControls.test.mjs";
-import "../tests/frontend/endpointCapability.test.mjs";
-import "../tests/frontend/userLifecycle137.test.mjs";
-import "../tests/frontend/orgWrite199.test.mjs";
-import "../tests/frontend/agentRegistry146.test.mjs";
-import "../tests/frontend/orgBudget140.test.mjs";
-import "../tests/frontend/orgCostCenter92.test.mjs";
-import "../tests/frontend/keyExpiry.test.mjs";
-import "../tests/frontend/keyAllowedModels.test.mjs";
-import "../tests/frontend/keyExpiryEdit210.test.mjs";
-import "../tests/frontend/keyRotation.test.mjs";
-import "../tests/frontend/dictionaryMaintenance.test.mjs";
-import "../tests/frontend/singleKeyRevoke.test.mjs";
-import "../tests/frontend/batchKeyRevoke251.test.mjs";
-import "../tests/frontend/keyBlock270.test.mjs";
-import "../tests/frontend/projectMaintenance143.test.mjs";
-import "../tests/frontend/keyBudget145.test.mjs";
-import "../tests/frontend/timeAssumptions.test.mjs";
-import "../tests/frontend/userAuthActions138.test.mjs";
-import "../tests/frontend/keyOwnership144.test.mjs";
-import "../tests/frontend/orgAdminProtection.test.mjs";
-import "../tests/frontend/orgAdminScope482.test.mjs";
-import "../tests/frontend/scopedKeyIssuance101.test.mjs";
-import "../tests/frontend/orgOverview480.test.mjs";
-import "../tests/frontend/userOrgAttribution522.test.mjs";
-import "../tests/frontend/teamDirectory483.test.mjs";
-import "../tests/frontend/teamLifecycle484.test.mjs";
-import "../tests/frontend/usageIdentityAttribution.test.mjs";
-import "../tests/frontend/orgDelete481.test.mjs";
-import "../tests/frontend/teamMemberBudget485.test.mjs";
-import "../tests/frontend/identityChain281.test.mjs";
-import "../tests/frontend/userTeamAttribution521.test.mjs";
-import "../tests/frontend/keyStatus250.test.mjs";
+const TESTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../tests/frontend");
+const discoveredTests = discoverFrontendPureTests();
+
+if (discoveredTests.length === 0) {
+  console.error(
+    `check-frontend-pure：未发现在 ${TESTS_DIR}（tests/frontend）下的 .test.mjs 测试文件（0 个），请检查命名约定或目录`,
+  );
+  process.exit(1);
+}
+
+for (const name of discoveredTests) {
+  await import(pathToFileURL(path.join(TESTS_DIR, name)).href);
+}
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

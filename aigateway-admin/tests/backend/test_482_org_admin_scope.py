@@ -1021,11 +1021,12 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertEqual(lifecycle.json().get("reason"), "out_of_scope")
 
         # 4) 失效绑定失败关闭：无任何成员关系、成员关系停用、所属组织停用都看不到组织数据且写被拒零变化。
+        # 按 main 合入的 #480 口径：组织目录读取失败关闭为 200 空列表，详情仍与不存在同 404。
         self.use_account(self.no_binding_id, "external")
         before = self._snapshot()
         no_bind = await self.client.get("/api/organizations")
-        self.assertEqual(no_bind.status_code, 403, no_bind.text)
-        self.assertEqual(no_bind.json().get("reason"), "no_binding")
+        self.assertEqual(no_bind.status_code, 200, no_bind.text)
+        self.assertEqual(no_bind.json().get("organizations"), [])
         self.assertNotIn("org-a", no_bind.text)
         denied = await self._plan(
             [{"op": "org.member.upsert", "user_id": "u-added482", "organization_id": "org-a", "user_role": "org_member", "enabled": True}]
@@ -1039,7 +1040,8 @@ class OrgAdminScope482Tests(PortalTestBase):
         before_disabled = self._snapshot()
         self.use_account(self.member_a, "external")
         disabled = await self.client.get("/api/organizations")
-        self.assertEqual(disabled.status_code, 403, disabled.text)
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertEqual(disabled.json().get("organizations"), [])
         self.assertNotIn("org-a", disabled.text)
         denied_disabled = await self._plan(
             [{"op": "org.member.upsert", "user_id": "u-added482", "organization_id": "org-a", "user_role": "org_member", "enabled": True}]

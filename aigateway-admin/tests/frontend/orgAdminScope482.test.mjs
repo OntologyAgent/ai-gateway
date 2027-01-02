@@ -571,3 +571,349 @@ test("AC-1 AC-2 AC-4 可见行内跨范围归属标识：前端推导与选项�
   assert.deepEqual(scopedOrgOptions(T("platform_admin"), orgs), orgs);
   assert.deepEqual(keyFormTeamOptions(T("platform_admin"), teams), teams);
 });
+
+test("AC-2 AC-4 嵌套 enabled 数值 1/0 回归：写范围推导与团队管理员判定与布尔一致，非法值不算启用，页面写入口与角色一致", () => {
+  const {
+    deriveWriteScope,
+    canManageTeam,
+    canManageOrgMembers,
+    canManageOrgInvites,
+    canManageTeamMembers,
+    canManageTeamInvites,
+    canManageProject,
+    canCreateProject,
+    canManageKey,
+    canIssueKeys,
+    keyFormGrantTypes,
+    keyFormTeamOptions,
+    scopedOrgOptions,
+  } = permissionsModule;
+  // 真实响应里嵌套 enabled 可能是数值 1/0 或布尔 true/false；非法值 "1"/2/null/缺失都不得当成启用。
+  const WRITE_ACTIONS = ["team.write", "project.write", "key.write", "org.invite", "team.invite"];
+  const SELF_NUMERIC = {
+    organizations: [
+      { organization_id: "org-a", user_role: "org_admin", enabled: 1 },
+      { organization_id: "org-b", user_role: "org_member", enabled: 1 },
+      { organization_id: "org-off", user_role: "org_admin", enabled: 0 },
+      { organization_id: "org-false", user_role: "org_admin", enabled: false },
+      { organization_id: "org-str", user_role: "org_admin", enabled: "1" },
+      { organization_id: "org-two", user_role: "org_admin", enabled: 2 },
+      { organization_id: "org-null", user_role: "org_admin", enabled: null },
+      { organization_id: "org-missing", user_role: "org_admin" },
+    ],
+    teams: [
+      { team_id: "tm-a", role: "admin", enabled: 1 },
+      { team_id: "tm-a2", role: "admin", enabled: 1 },
+      { team_id: "tm-a3", role: "admin", enabled: 0 },
+      { team_id: "tm-a4", role: "admin", enabled: false },
+      { team_id: "tm-str", role: "admin", enabled: "1" },
+      { team_id: "tm-two", role: "admin", enabled: 2 },
+      { team_id: "tm-null", role: "admin", enabled: null },
+      { team_id: "tm-missing", role: "admin" },
+      { team_id: "tm-b", role: "user", enabled: 1 },
+      { team_id: "tm-b2", role: "admin", enabled: true },
+      { team_id: "tm-off", role: "admin", enabled: 1 },
+      { team_id: "tm-list-str", role: "admin", enabled: true },
+      { team_id: "tm-list-num", role: "admin", enabled: true },
+      { team_id: "tm-list-null", role: "admin", enabled: true },
+      { team_id: "tm-list-missing", role: "admin", enabled: true },
+    ],
+  };
+  const TEAMS_NUMERIC = {
+    teams: [
+      { id: "tm-a", enabled: 1 },
+      { id: "tm-a2", enabled: 0 },
+      { id: "tm-a3", enabled: 1 },
+      { id: "tm-a4", enabled: 1 },
+      { id: "tm-str", enabled: 1 },
+      { id: "tm-two", enabled: 1 },
+      { id: "tm-null", enabled: 1 },
+      { id: "tm-missing", enabled: 1 },
+      { id: "tm-b", enabled: 1 },
+      { id: "tm-b2", enabled: 1 },
+      { id: "tm-off", enabled: false },
+      { id: "tm-list-str", enabled: "1" },
+      { id: "tm-list-num", enabled: 2 },
+      { id: "tm-list-null", enabled: null },
+      { id: "tm-list-missing" },
+    ],
+  };
+
+  // 1) deriveWriteScope：数值 1/0 与布尔 true/false 结果一致；停用项与非法值均不纳入。
+  const numericOrgAdmin = deriveWriteScope(T("org_admin"), SELF_NUMERIC, TEAMS_NUMERIC);
+  assert.deepEqual(
+    numericOrgAdmin,
+    { adminOrgIds: ["org-a"], managedTeamIds: ["tm-a", "tm-b2"] },
+    "数值 enabled=1 且角色匹配的启用组织/团队纳入；0/false 与 \"1\"/2/null/缺失不纳入；self 或团队列表任一侧停用都排除"
+  );
+  assert.deepEqual(
+    numericOrgAdmin,
+    deriveWriteScope(T("org_admin"), SELF_MIXED, TEAMS_PAYLOAD),
+    "数值 1/0 夹具与布尔 true/false 夹具推导结果一致"
+  );
+  assert.deepEqual(
+    deriveWriteScope(T("org_member"), SELF_NUMERIC, TEAMS_NUMERIC),
+    { adminOrgIds: [], managedTeamIds: ["tm-a", "tm-b2"] },
+    "org_member 不因嵌套 enabled=1 的 org_admin 成员行获得管理组织"
+  );
+  assert.deepEqual(
+    deriveWriteScope(T("internal_member"), SELF_NUMERIC, TEAMS_NUMERIC),
+    { adminOrgIds: [], managedTeamIds: ["tm-a", "tm-b2"] },
+    "internal_member 只保留团队管理员范围"
+  );
+  // 全部绑定停用（无有效绑定）：管理员角色也按空集合失败关闭。
+  const noBindingScope = deriveWriteScope(
+    T("org_admin", { actions: WRITE_ACTIONS }),
+    {
+      organizations: [
+        { organization_id: "org-off", user_role: "org_admin", enabled: 0 },
+        { organization_id: "org-false", user_role: "org_admin", enabled: false },
+        { organization_id: "org-str", user_role: "org_admin", enabled: "1" },
+      ],
+      teams: [
+        { team_id: "tm-a3", role: "admin", enabled: 0 },
+        { team_id: "tm-a4", role: "admin", enabled: false },
+        { team_id: "tm-str", role: "admin", enabled: "1" },
+      ],
+    },
+    { teams: [{ id: "tm-a3", enabled: 1 }, { id: "tm-a4", enabled: 1 }, { id: "tm-str", enabled: true }] },
+  );
+  assert.deepEqual(noBindingScope, { adminOrgIds: [], managedTeamIds: [] }, "停用与非法 enabled 不推导出任何写范围");
+
+  // 2) isActiveTeamAdmin（经团队成员/团队邀请入口）：teamEnabled 与 member.enabled 的数值/布尔口径一致。
+  const ACTIVE_MEMBER = [{ user_id: "acct-self-482", role: "admin", enabled: 1 }];
+  const BOOL_MEMBER = [{ user_id: "acct-self-482", role: "admin", enabled: true }];
+  const teamCtx = (overrides = {}) => ({ teamEnabled: 1, members: ACTIVE_MEMBER, teamOrgId: "org-a", ...overrides });
+  const memberAdmin = T("org_member", { actions: ["team.write", "team.invite"], managedTeamIds: ["tm-a"] });
+  for (const teamEnabled of [true, 1]) {
+    for (const members of [ACTIVE_MEMBER, BOOL_MEMBER]) {
+      assert.equal(
+        canManageTeamMembers(memberAdmin, teamCtx({ teamEnabled, members })),
+        true,
+        `启用团队（teamEnabled=${JSON.stringify(teamEnabled)}）的启用中团队管理员可见成员入口`
+      );
+      assert.equal(
+        canManageTeamInvites(memberAdmin, teamCtx({ teamEnabled, members })),
+        true,
+        `启用团队（teamEnabled=${JSON.stringify(teamEnabled)}）的启用中团队管理员可见邀请入口`
+      );
+    }
+  }
+  for (const teamEnabled of [false, 0, "1", 2, null, undefined]) {
+    assert.equal(
+      canManageTeamMembers(memberAdmin, teamCtx({ teamEnabled })),
+      false,
+      `teamEnabled=${JSON.stringify(teamEnabled)} 不算启用`
+    );
+    assert.equal(
+      canManageTeamInvites(memberAdmin, teamCtx({ teamEnabled })),
+      false,
+      `teamEnabled=${JSON.stringify(teamEnabled)} 不算启用（邀请）`
+    );
+  }
+  for (const enabled of [false, 0, "1", 2, null, undefined]) {
+    const members = [{ user_id: "acct-self-482", role: "admin", enabled }];
+    assert.equal(canManageTeamMembers(memberAdmin, teamCtx({ members })), false, `member.enabled=${JSON.stringify(enabled)} 不算启用`);
+    assert.equal(canManageTeamInvites(memberAdmin, teamCtx({ members })), false, `member.enabled=${JSON.stringify(enabled)} 不算启用（邀请）`);
+  }
+  assert.equal(
+    canManageTeamMembers(memberAdmin, teamCtx({ members: [{ user_id: "acct-self-482", role: "user", enabled: 1 }] })),
+    false,
+    "非 admin 团队角色即使 enabled=1 也不可见成员入口"
+  );
+  assert.equal(
+    canManageTeamMembers(memberAdmin, teamCtx({ members: [{ user_id: "acct-other", role: "admin", enabled: 1 }] })),
+    false,
+    "其他账号的团队管理员关系不放开"
+  );
+  // internal_member 团队管理员与 org_admin 在非管理组织的团队成员管理员分支同样按 1/0 与布尔判定。
+  const internalTeamAdmin = T("internal_member", { actions: ["team.write", "team.invite"], accountId: "acct-self-482" });
+  const mixedOrgAdmin = T("org_admin", { actions: ["team.write", "team.invite"], adminOrgIds: ["org-a"], accountId: "acct-self-482" });
+  const otherOrgCtx = (overrides = {}) => ({ teamEnabled: 1, members: ACTIVE_MEMBER, teamOrgId: "org-b", ...overrides });
+  for (const viewer of [internalTeamAdmin, mixedOrgAdmin]) {
+    assert.equal(canManageTeamMembers(viewer, otherOrgCtx()), true, `${viewer.role} 在本团队启用中团队管理员可见成员入口`);
+    assert.equal(canManageTeamMembers(viewer, otherOrgCtx({ teamEnabled: 0 })), false, `${viewer.role} 停用团队不可见成员入口`);
+    assert.equal(canManageTeamMembers(viewer, otherOrgCtx({ teamEnabled: false })), false, `${viewer.role} 停用团队不可见成员入口（布尔）`);
+    assert.equal(
+      canManageTeamMembers(viewer, otherOrgCtx({ members: [{ user_id: "acct-self-482", role: "admin", enabled: 0 }] })),
+      false,
+      `${viewer.role} 停用成员关系不可见成员入口`
+    );
+    assert.equal(
+      canManageTeamMembers(viewer, otherOrgCtx({ members: [{ user_id: "acct-self-482", role: "admin", enabled: false }] })),
+      false,
+      `${viewer.role} 停用成员关系不可见成员入口（布尔）`
+    );
+  }
+  assert.equal(canManageTeamInvites(internalTeamAdmin, otherOrgCtx()), true, "internal_member 启用中团队管理员可见邀请入口");
+  assert.equal(canManageTeamInvites(internalTeamAdmin, otherOrgCtx({ teamEnabled: 0 })), false, "internal_member 停用团队不可见邀请入口");
+  assert.equal(
+    canManageTeamInvites(internalTeamAdmin, otherOrgCtx({ members: [{ user_id: "acct-self-482", role: "admin", enabled: 0 }] })),
+    false,
+    "internal_member 停用成员关系不可见邀请入口"
+  );
+  assert.equal(
+    canManageTeamInvites(mixedOrgAdmin, otherOrgCtx()),
+    false,
+    "org_admin 团队邀请仍限管理组织（非管理组织不因团队管理员关系放开，沿用既有口径）"
+  );
+
+  // 3) org-a 管理员用数值 1/0 夹具推导出的写范围：组织/团队/项目/密钥写入口可见。
+  const orgAdminA = T("org_admin", { actions: WRITE_ACTIONS, ...numericOrgAdmin });
+  assert.equal(canManageTeam(orgAdminA), true, "有管理组织时「新建团队」入口可见");
+  assert.equal(canManageTeam(orgAdminA, "org-a"), true, "本组织团队行编辑/停用/删除入口可见");
+  assert.equal(canManageTeam(orgAdminA, "org-b"), false, "非管理组织团队行不显示写入口");
+  assert.equal(canManageTeam(orgAdminA, "org-off"), false, "停用绑定组织不显示团队写入口");
+  assert.equal(canManageOrgMembers(orgAdminA, "org-a"), true, "本组织成员写入口可见");
+  assert.equal(canManageOrgMembers(orgAdminA, "org-b"), false, "非管理组织成员写入口不可见");
+  assert.equal(canManageOrgInvites(orgAdminA, "org-a"), true, "本组织邀请入口可见");
+  assert.equal(canManageOrgInvites(orgAdminA, "org-b"), false, "非管理组织邀请入口不可见");
+  assert.equal(canCreateProject(orgAdminA), true, "项目列表「新建项目」入口可见");
+  assert.equal(canManageProject(orgAdminA, "org-a", "tm-a"), true, "本组织项目行编辑/停用入口可见");
+  assert.equal(canManageProject(orgAdminA, "org-b", "tm-b"), false, "非管理组织项目行不显示写入口");
+  assert.equal(canIssueKeys(orgAdminA), true, "密钥列表「签发 Key」入口可见");
+  assert.equal(canManageKey(orgAdminA, "org-a", "tm-a"), true, "本组织密钥行吊销入口可见");
+  assert.equal(canManageKey(orgAdminA, "org-a", null), true, "本组织个人/Agent 密钥行可管理");
+  assert.equal(canManageKey(orgAdminA, "org-b", "tm-b"), false, "非管理组织密钥行不显示写入口");
+  assert.deepEqual(keyFormGrantTypes(orgAdminA), ["personal", "team_member", "service_account", "agent"], "组织管理员签发表单四类归属可用");
+  assert.deepEqual(keyFormTeamOptions(orgAdminA, [{ id: "tm-a" }, { id: "tm-b" }]), [{ id: "tm-a" }, { id: "tm-b" }], "组织管理员签发团队选项全量");
+  assert.deepEqual(scopedOrgOptions(orgAdminA, [{ id: "org-a" }, { id: "org-b" }]), [{ id: "org-a" }], "组织选项只列管理组织");
+  assert.equal(canManageTeamMembers(orgAdminA, teamCtx({ teamOrgId: "org-a" })), true, "本组织团队成员写入口可见");
+  assert.equal(canManageTeamInvites(orgAdminA, teamCtx({ teamOrgId: "org-a" })), true, "本组织团队邀请入口可见");
+
+  // 4) 团队管理员（org_member / internal_member）只靠 managedTeamIds 的团队/项目/密钥/成员入口可见，组织入口不可见。
+  for (const role of ["org_member", "internal_member"]) {
+    const derived = deriveWriteScope(T(role, { actions: WRITE_ACTIONS }), SELF_NUMERIC, TEAMS_NUMERIC);
+    const teamAdmin = T(role, { actions: WRITE_ACTIONS, ...derived });
+    assert.deepEqual(derived, { adminOrgIds: [], managedTeamIds: ["tm-a", "tm-b2"] }, `${role} 数值夹具写范围`);
+    assert.equal(canManageTeam(teamAdmin, "org-a"), false, `${role} 团队本身入口不可见`);
+    assert.equal(canManageOrgMembers(teamAdmin, "org-a"), false, `${role} 组织成员入口不可见`);
+    assert.equal(canManageOrgInvites(teamAdmin, "org-a"), false, `${role} 组织邀请入口不可见`);
+    assert.equal(canCreateProject(teamAdmin), false, `${role} 项目列表顶部新建入口不可见（团队详情内新建）`);
+    assert.equal(canManageProject(teamAdmin, "org-a", "tm-a"), true, `${role} 管理团队项目写入口可见`);
+    assert.equal(canManageProject(teamAdmin, "org-x", "tm-b2"), true, `${role} 第二个管理团队项目写入口可见`);
+    assert.equal(canManageProject(teamAdmin, "org-x", "tm-a2"), false, `${role} 团队列表判停用的团队项目写入口不可见`);
+    assert.equal(canManageProject(teamAdmin, "org-x", "tm-off"), false, `${role} 停用团队项目写入口不可见`);
+    assert.equal(canManageKey(teamAdmin, "org-a", "tm-a"), true, `${role} 管理团队密钥行写入口可见`);
+    assert.equal(canManageKey(teamAdmin, "org-a", "tm-a2"), false, `${role} 非管理团队密钥行写入口不可见`);
+    assert.equal(canManageKey(teamAdmin, "org-a", null), false, `${role} 非团队密钥行写入口不可见`);
+    assert.equal(canIssueKeys(teamAdmin), true, `${role} 有管理团队时顶部签发 Key 可见`);
+    assert.deepEqual(keyFormGrantTypes(teamAdmin), ["team_member", "service_account"], `${role} 签发归属限团队成员密钥/团队服务账号`);
+    assert.deepEqual(
+      keyFormTeamOptions(teamAdmin, [{ id: "tm-a" }, { id: "tm-a2" }, { id: "tm-off" }, { id: "tm-b2" }]),
+      [{ id: "tm-a" }, { id: "tm-b2" }],
+      `${role} 签发团队选项只列管理团队`
+    );
+    assert.deepEqual(scopedOrgOptions(teamAdmin, [{ id: "org-a" }]), [], `${role} 组织选项失败关闭`);
+    assert.equal(canManageTeamMembers(teamAdmin, teamCtx({ teamOrgId: "org-a" })), true, `${role} 管理团队成员入口可见`);
+    assert.equal(canManageTeamInvites(teamAdmin, teamCtx({ teamOrgId: "org-a" })), true, `${role} 管理团队邀请入口可见`);
+  }
+
+  // 5) 普通成员、非团队管理员的内部成员与无绑定：写入口全部不可见。
+  const plainSelf = {
+    organizations: [{ organization_id: "org-a", user_role: "org_member", enabled: 1 }],
+    teams: [{ team_id: "tm-a", role: "user", enabled: 1 }],
+  };
+  const plainTeams = { teams: [{ id: "tm-a", enabled: 1 }] };
+  for (const role of ["org_member", "internal_member"]) {
+    const plainDerived = deriveWriteScope(T(role, { actions: WRITE_ACTIONS }), plainSelf, plainTeams);
+    const plain = T(role, { actions: WRITE_ACTIONS, ...plainDerived });
+    assert.deepEqual(plainDerived, { adminOrgIds: [], managedTeamIds: [] }, `${role} 普通成员无写范围`);
+    assert.equal(canManageTeam(plain, "org-a"), false, `${role} 普通成员团队写入口不可见`);
+    assert.equal(canManageOrgMembers(plain, "org-a"), false, `${role} 普通成员组织成员入口不可见`);
+    assert.equal(canManageOrgInvites(plain, "org-a"), false, `${role} 普通成员组织邀请入口不可见`);
+    assert.equal(canCreateProject(plain), false, `${role} 普通成员新建项目入口不可见`);
+    assert.equal(canManageProject(plain, "org-a", "tm-a"), false, `${role} 普通成员项目写入口不可见`);
+    assert.equal(canManageKey(plain, "org-a", "tm-a"), false, `${role} 普通成员密钥写入口不可见`);
+    assert.equal(canIssueKeys(plain), false, `${role} 普通成员签发 Key 入口不可见`);
+    assert.deepEqual(keyFormGrantTypes(plain), [], `${role} 普通成员无签发归属类型`);
+    assert.deepEqual(keyFormTeamOptions(plain, [{ id: "tm-a" }]), [], `${role} 普通成员无签发团队选项`);
+    assert.equal(
+      canManageTeamMembers(plain, teamCtx({ members: [{ user_id: "acct-self-482", role: "user", enabled: 1 }] })),
+      false,
+      `${role} 普通成员团队成员写入口不可见`
+    );
+    assert.equal(
+      canManageTeamInvites(plain, teamCtx({ members: [{ user_id: "acct-self-482", role: "user", enabled: 1 }] })),
+      false,
+      `${role} 普通成员团队邀请入口不可见`
+    );
+  }
+  const noBinding = T("org_admin", { actions: WRITE_ACTIONS, ...noBindingScope });
+  assert.equal(canManageTeam(noBinding), false, "无绑定「新建团队」不可见");
+  assert.equal(canManageTeam(noBinding, "org-off"), false, "无绑定团队行写入口不可见");
+  assert.equal(canManageOrgMembers(noBinding, "org-off"), false, "无绑定组织成员入口不可见");
+  assert.equal(canManageOrgInvites(noBinding, "org-off"), false, "无绑定组织邀请入口不可见");
+  assert.equal(canCreateProject(noBinding), false, "无绑定新建项目入口不可见");
+  assert.equal(canManageProject(noBinding, "org-off", "tm-a3"), false, "无绑定项目写入口不可见");
+  assert.equal(canManageKey(noBinding, "org-off", "tm-a3"), false, "无绑定密钥写入口不可见");
+  assert.equal(canIssueKeys(noBinding), false, "无绑定签发 Key 入口不可见");
+  assert.deepEqual(keyFormGrantTypes(noBinding), [], "无绑定无签发归属类型");
+  assert.deepEqual(keyFormTeamOptions(noBinding, [{ id: "tm-a3" }]), [], "无绑定无签发团队选项");
+  assert.equal(canManageTeamMembers(noBinding, teamCtx({ teamOrgId: "org-off", members: [] })), false, "无绑定团队成员入口不可见");
+  assert.equal(canManageTeamInvites(noBinding, teamCtx({ teamOrgId: "org-off", members: [] })), false, "无绑定团队邀请入口不可见");
+
+  // 6) 页面写入口接线存在性：判定结果对应的按钮确实由上述门控变量包裹（不渲染 React，沿用源码接线断言）。
+  const teamsPage = readSource("pages/Teams.tsx");
+  assert.match(teamsPage, /const canCreateTeam = canManageTeam\(permissions\)/, "Teams 新建团队门控");
+  assert.match(teamsPage, /\{canCreateTeam \? \([\s\S]{0,320}?新建团队/, "Teams 新建团队按钮受门控");
+  assert.match(
+    teamsPage,
+    /\{canManageTeam\(permissions, team\.organization_id\) \? \(\s*<>[\s\S]{0,520}?编辑<\/Button>[\s\S]{0,360}?\{team\.enabled \? "停用" : "启用"\}/,
+    "Teams 行内编辑/停用入口受逐团队门控"
+  );
+
+  const teamDetail = readSource("pages/TeamDetail.tsx");
+  assert.match(teamDetail, /const canWriteTeam = canManageTeam\(permissions, team\.organization_id\)/, "TeamDetail 团队本身门控");
+  assert.match(
+    teamDetail,
+    /\{canWriteTeam \? \(\s*<>[\s\S]{0,420}?编辑团队<\/Button>[\s\S]{0,360}?\{team\.enabled \? "停用" : "启用"\}[\s\S]{0,360}?删除<\/Button>/,
+    "TeamDetail 编辑/停用/删除团队入口受门控"
+  );
+  assert.match(
+    teamDetail,
+    /const canWriteProject = can\("project\.write"\) && canManageProject\(permissions, team\.organization_id, team\.id\)/,
+    "TeamDetail 新建项目门控"
+  );
+  assert.match(teamDetail, /\{canWriteProject \? <Button[\s\S]{0,160}?新建项目<\/Button>/, "TeamDetail 新建项目入口受门控");
+  assert.match(
+    teamDetail,
+    /const canManageMembers = canManageTeamMembers\(permissions, \{\s*teamEnabled: team\.enabled,\s*members: data\.members,\s*teamOrgId: team\.organization_id,/,
+    "TeamDetail 成员入口把团队 enabled 数值/布尔原样交给统一判定"
+  );
+  assert.match(teamDetail, /\{canManageMembers \? <Button[\s\S]{0,260}?添加成员<\/Button>/, "TeamDetail 添加成员入口受门控");
+  assert.match(teamDetail, /\{canInvite \? \(\s*<Button[\s\S]{0,360}?邀请成员/, "TeamDetail 邀请成员入口受门控");
+
+  const projectsPage = readSource("pages/Projects.tsx");
+  assert.match(projectsPage, /\{canCreateProject\(permissions\) \? \([\s\S]{0,260}?新建项目/, "Projects 新建项目入口受门控");
+  assert.match(
+    projectsPage,
+    /\{canManageProject\(permissions, project\.organization_id, project\.team_id\) \? \(\s*<>[\s\S]{0,420}?编辑<\/Button>[\s\S]{0,760}?\{project\.enabled \? "停用" : "启用"\}/,
+    "Projects 行内编辑/停用入口受逐行门控"
+  );
+
+  const projectDetail = readSource("pages/ProjectDetail.tsx");
+  assert.match(
+    projectDetail,
+    /const canWrite = can\("project\.write"\) && canManageProject\(permissions, project\.organization_id, project\.team_id\)/,
+    "ProjectDetail 项目写门控"
+  );
+  assert.match(
+    projectDetail,
+    /\{canKeyWrite && project\.team_id \? \([\s\S]{0,420}?编辑项目<\/Button>[\s\S]{0,420}?\{project\.enabled \? "停用" : "启用"\}[\s\S]{0,360}?删除<\/Button>/,
+    "ProjectDetail 签发项目密钥/编辑/停用/删除入口同属写入口"
+  );
+
+  const keysPage = readSource("pages/Keys.tsx");
+  assert.match(keysPage, /const canWrite = can\("key\.write"\) && canIssueKeys\(permissions\)/, "Keys 顶部签发入口门控");
+  assert.match(keysPage, /\{canWrite \? \(\s*<>[\s\S]{0,720}?签发 Key/, "Keys 顶部签发 Key 入口受门控");
+  const keyRowGate = keysPage.indexOf('const canWrite = can("key.write") && canManageKey(permissions, k.organization_id, k.team_id);');
+  assert.ok(keyRowGate >= 0, "Keys 行内写入口按密钥归属门控");
+  const keyRowBlock = keysPage.slice(keyRowGate, keysPage.indexOf("</TableRow>", keyRowGate));
+  assert.match(keyRowBlock, /\{canWrite \? \(\s*<Button[\s\S]{0,600}?吊销/, "Keys 行内吊销入口受密钥归属门控");
+
+  const orgDetail = readSource("pages/OrganizationDetail.tsx");
+  assert.match(orgDetail, /const canWriteMember = canManageOrgMembers\(permissions, id\)/, "OrganizationDetail 组织成员入口门控");
+  assert.match(orgDetail, /\{canWriteMember \? <Button[\s\S]{0,260}?添加成员<\/Button>/, "OrganizationDetail 添加成员入口受门控");
+  assert.match(orgDetail, /\{canInvite \? \(\s*<Button[\s\S]{0,360}?邀请成员/, "OrganizationDetail 邀请成员入口受门控");
+});

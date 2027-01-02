@@ -332,7 +332,7 @@ async def usage_summary_window(
     if (resp := main._usage_ready()) is not None:
         return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
-    where, args = _events_scope_where(scope)
+    where, args = _events_scope_where(scope, org_key="org_ids")
     try:
         body = summarize_events_window(main.USAGE_DB, hours=hours, where=where, args=args)
     except sqlite3.Error as exc:
@@ -531,11 +531,14 @@ class EventsQueryError(Exception):
         self.detail = detail
 
 
-def _events_scope_where(scope) -> tuple[list[str], list]:
-    """用量事件的数据范围过滤：不受限看全部；受限按组织 + 可选项目集合。"""
+def _events_scope_where(scope, *, org_key: str = "admin_org_ids") -> tuple[list[str], list]:
+    """用量事件的数据范围过滤：不受限看全部；受限按组织（默认 admin_org_ids）+ 可选项目集合。"""
     where, args = ["1=1"], []
     if not scope.get("unrestricted"):
-        org_ids = list(scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else []))
+        if org_key == "org_ids" or "admin_org_ids" not in scope:
+            org_ids = list(scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else []))
+        else:
+            org_ids = list(scope.get("admin_org_ids") or [])
         if scope.get("invalid") or not org_ids:
             where.append("1 = 0")
         else:
@@ -549,6 +552,99 @@ def _events_scope_where(scope) -> tuple[list[str], list]:
                 else:
                     where.append("1 = 0")
     return where, args
+
+
+def _usage_attribution_maps(main) -> tuple[dict, dict, dict | None] | None:
+    """团队 / 项目 / 密钥到所属组织的映射；身份库不可用或缺表返回 None（不改动事件行）。"""
+    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            tables = {
+                str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            if not {"teams", "projects"}.issubset(tables):
+                return None
+            teams, projects = _attribution_maps(conn)
+            key_orgs: dict[str, str | None] | None = None
+            if "virtual_keys" in tables:
+                key_orgs = {}
+                for row in conn.execute(
+                    "SELECT k.id, COALESCE(k.organization_id, t.organization_id) AS organization_id "
+                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id"
+                ).fetchall():
+                    key_orgs[str(row["id"])] = row["organization_id"]
+            return teams, projects, key_orgs
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
+def _mask_usage_row_attribution(
+    scope,
+    row: dict,
+    teams: dict[str, str | None],
+    projects: dict[str, str | None],
+    key_orgs: dict[str, str | None] | None,
+) -> None:
+    """受限角色用量事件行隐藏 admin_org_ids 可见范围外的团队/项目/主体/密钥标识，计数不变。"""
+    if not isinstance(scope, dict) or scope.get("unrestricted"):
+        return
+    raw_admin = (
+        scope.get("admin_org_ids")
+        if "admin_org_ids" in scope
+        else (scope.get("org_ids") or ([scope.get("org_id")] if scope.get("org_id") else []))
+    )
+    admin_org_ids = {str(item) for item in (raw_admin or []) if item}
+    projects_scope = scope.get("projects")
+    allowed_projects = None if projects_scope is None else {str(item) for item in projects_scope}
+
+    def team_visible(team_id) -> bool:
+        org = teams.get(str(team_id))
+        return org is not None and str(org) in admin_org_ids
+
+    def project_visible(project_id) -> bool:
+        if str(project_id) not in projects:
+            return True
+        org = projects.get(str(project_id))
+        if org is None or str(org) not in admin_org_ids:
+            return False
+        if allowed_projects is not None and str(project_id) not in allowed_projects:
+            return False
+        return True
+
+    team_id = row.get("team_id")
+    if team_id and not team_visible(team_id):
+        row["team_id"] = None
+    project_id = row.get("project_id")
+    if project_id and not project_visible(project_id):
+        row["project_id"] = None
+    default_project_id = row.get("default_project_id")
+    if default_project_id and not project_visible(default_project_id):
+        row["default_project_id"] = None
+    if str(row.get("subject_kind") or "") == "team":
+        subject_id = row.get("subject_id")
+        if subject_id and not team_visible(subject_id):
+            row["subject_id"] = None
+    key_id = row.get("virtual_key_id")
+    if key_id and key_orgs is not None:
+        key_org = key_orgs.get(str(key_id))
+        if key_org is None or str(key_org) not in admin_org_ids:
+            row["virtual_key_id"] = None
+
+
+def _mask_usage_rows_attribution(main, scope, rows: list[dict]) -> None:
+    if not isinstance(scope, dict) or scope.get("unrestricted") or not rows:
+        return
+    maps = _usage_attribution_maps(main)
+    if maps is None:
+        return
+    teams, projects, key_orgs = maps
+    for row in rows:
+        _mask_usage_row_attribution(scope, row, teams, projects, key_orgs)
 
 
 def _mask_restricted_key_projects(main, scope, rows: list[dict]) -> None:
@@ -787,6 +883,7 @@ def query_usage_events(
     # 按具体 5xx 状态码定位时只返回该状态码的事件，类别失败汇总记 0（与查询契约一致）。
     if status is not None and str(status).isdigit() and int(str(status)) >= 500:
         failed = 0
+    _mask_usage_rows_attribution(main, scope, rows)
     _mask_restricted_key_projects(main, scope, rows)
     return {
         "total": totals["total"] or 0,
@@ -1153,11 +1250,11 @@ def _timeline_scope(main, ctx) -> dict | None:
 
 
 def _timeline_org_ids(scope: dict) -> list[str]:
-    org_ids = list(scope.get("org_ids") or [])
-    if not org_ids and scope.get("org_id"):
-        org_ids = [str(scope["org_id"])]
     if scope.get("invalid"):
         return []
+    org_ids = list(scope.get("admin_org_ids") or [])
+    if not org_ids and scope.get("org_id"):
+        org_ids = [str(scope["org_id"])]
     return org_ids
 
 
@@ -1351,6 +1448,8 @@ def _timeline_usage_events(main, target: str, usage_column: str, scope: dict | N
             conn.close()
     except sqlite3.Error:
         return events
+    if scope is not None:
+        _mask_usage_rows_attribution(main, scope, events)
     return events
 
 
@@ -1413,6 +1512,7 @@ async def users(
             status_code=422,
         )
     scope = main.bindings_module.scope_for_ctx(main, ctx)
+    bounded = not scope.get("unrestricted")
     try:
         conn = _connect_keys(main)
         try:
@@ -1421,7 +1521,7 @@ async def users(
             raw_users, memberships, team_members, key_counts = _load_user_bundle(main, conn)
             visible_user_key_counts: dict[str, dict[str, int]] = {}
             attribution_teams: dict[str, str | None] = {}
-            if not scope.get("unrestricted"):
+            if bounded:
                 visible_user_key_counts = _visible_user_key_counts(main, scope, conn)
                 attribution_teams, _ = _attribution_maps(conn)
         finally:
@@ -1504,9 +1604,9 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
     if user is None or not _user_visibility_ok(scope, [m["organization_id"] for m in raw_orgs]):
         return JSONResponse({"error": "user_not_found"}, status_code=404)
     orgs = _visible_orgs(scope, raw_orgs)
+    teams = _visible_user_teams(scope, team_members.get(user_id, []), attribution_teams)
     for org in orgs:
         org["organization_name"] = org_names.get(org["organization_id"])
-    teams = _visible_user_teams(scope, team_members.get(user_id, []), attribution_teams)
     for team in teams:
         team["team_name"] = team_names.get(team["team_id"])
     visible_keys = []

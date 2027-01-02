@@ -70,7 +70,7 @@ def key_row_visible(main, scope, row) -> bool:
         return True
     if not main.bindings_module.can_see_org(scope, row.get("organization_id") or row.get("org_id")):
         return False
-    if scope.get("role") == "org_member" and row.get("team_id") in (scope.get("admin_team_ids") or []):
+    if row.get("team_id") and row.get("team_id") in (scope.get("admin_team_ids") or []):
         return True
     return main.bindings_module.can_see_project(
         scope, row.get("project_id") or row.get("default_project_id")

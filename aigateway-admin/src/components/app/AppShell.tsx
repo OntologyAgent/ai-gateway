@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import type { Session } from "@/lib/auth";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -7,7 +7,7 @@ import { AppSidebar } from "./AppSidebar";
 import { Topbar } from "./Topbar";
 import { AgentPanelContent } from "./AgentPanel";
 import { useMediaQuery } from "@/hooks/use-media";
-import { PermissionsProvider } from "@/lib/permissions";
+import { PermissionsProvider, loadWriteScope, type WriteScope } from "@/lib/permissions";
 import type { Permissions as SessionPermissions } from "@/lib/auth";
 
 const titles: Record<string, string> = {
@@ -41,7 +41,27 @@ export function AppShell({ session }: { session: Session }) {
       .filter(([path]) => (path === "/" ? pathname === "/" : pathname.startsWith(path)))
       .sort((a, b) => b[0].length - a[0].length)[0]?.[1] ?? "控制台";
   const [agentOpen, setAgentOpen] = useState(true);
-  const permissions: SessionPermissions = session.permissions ?? { role: null, actions: [], scope: null };
+  const basePermissions: SessionPermissions = session.permissions ?? { role: null, actions: [], scope: null };
+  const [writeScope, setWriteScope] = useState<WriteScope>({ adminOrgIds: [], managedTeamIds: [] });
+  useEffect(() => {
+    let alive = true;
+    const base = session.permissions ?? { role: null, actions: [], scope: null };
+    loadWriteScope({ ...base, accountId: session.account?.id ?? null })
+      .then((scope) => {
+        if (alive) setWriteScope(scope);
+      })
+      .catch(() => {
+        if (alive) setWriteScope({ adminOrgIds: [], managedTeamIds: [] });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [session]);
+  const permissions: SessionPermissions = {
+    ...basePermissions,
+    adminOrgIds: writeScope.adminOrgIds,
+    managedTeamIds: writeScope.managedTeamIds,
+  };
   const chatAllowed = permissions.actions.includes("chat.use");
 
   return (

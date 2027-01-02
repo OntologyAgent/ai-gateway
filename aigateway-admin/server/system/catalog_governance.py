@@ -2596,11 +2596,7 @@ def query_denied_requests(
                 },
             )
         else:
-            org_ids = [
-                str(item)
-                for item in (scope.get("org_ids") or ([scope.get("org_id")] if scope.get("org_id") else []))
-                if item
-            ]
+            org_ids = [str(item) for item in (scope.get("admin_org_ids") or []) if item]
     try:
         conn = _ro(main.USAGE_DB)
     except sqlite3.Error:

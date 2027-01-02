@@ -212,7 +212,9 @@ test("AC-5 角色入口与对话入口：团队生命周期按钮用 canManageTe
   const canManageTeam = permissionsModule.canManageTeam;
   const cases = [
     [{ role: "platform_admin", actions: ["team.write"], scope: null }, true],
-    [{ role: "org_admin", actions: ["team.write"], scope: "org" }, true],
+    // #482 已确认口径：组织管理员按 adminOrgIds 逐组织判定，缺 adminOrgIds 按空集合失败关闭。
+    [{ role: "org_admin", actions: ["team.write"], scope: "org", adminOrgIds: ["org-a"] }, true],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org" }, false],
     [{ role: "org_member", actions: ["team.write"], scope: "org" }, false],
     [{ role: "internal_member", actions: ["team.write"], scope: "org" }, false],
     [{ role: "ops", actions: ["team.write"], scope: null }, false],
@@ -232,13 +234,13 @@ test("AC-5 角色入口与对话入口：团队生命周期按钮用 canManageTe
     /import\s*\{[^}]*canManageTeam[^}]*\}\s*from\s*"@\/lib\/permissions"/,
     "团队详情引入共用的团队本身写入口判定"
   );
-  assert.match(teamDetail, /const\s+\w+\s*=\s*canManageTeam\(permissions\)/, "团队详情用 canManageTeam 判定团队本身入口");
+  assert.match(teamDetail, /const\s+\w+\s*=\s*canManageTeam\(permissions,\s*team\.organization_id\)/, "团队详情用 canManageTeam 按团队所属组织判定团队本身入口");
   assert.equal(
     /const\s+\w+\s*=\s*can\("team\.write"\)/.test(teamDetail),
     false,
     "团队本身的编辑/停用/启用/删除不得直接按 team.write 显示（团队管理员也会持有该动作）"
   );
-  const gate = /const\s+(\w+)\s*=\s*canManageTeam\(permissions\)/.exec(teamDetail);
+  const gate = /const\s+(\w+)\s*=\s*canManageTeam\(permissions,\s*team\.organization_id\)/.exec(teamDetail);
   assert.ok(gate, "团队详情应有 canManageTeam 门控变量");
   const gateName = gate[1];
   assert.match(

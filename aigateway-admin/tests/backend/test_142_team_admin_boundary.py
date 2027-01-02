@@ -1427,9 +1427,10 @@ class TeamAdminBoundary142Tests(PortalTestBase):
                 self.assertNotIn("tm-b", {t["team_id"] for t in user_detail["teams"]})
                 self.assertEqual({k["id"] for k in user_detail["keys"]}, case["user_keys"], case["name"])
                 self.assertEqual(user_detail["user"]["key_count"], len(case["user_keys"]))
+                # #250：enabled_key_count 统一为可见密钥中 status=="active" 的行数（不再按 enabled 列计数）。
                 self.assertEqual(
                     user_detail["user"]["enabled_key_count"],
-                    sum(1 for k in user_detail["keys"] if k["enabled"]),
+                    sum(1 for k in user_detail["keys"] if k["status"] == "active"),
                 )
                 cross_user = await self.client.get("/api/users/u-b1")
                 ghost_user = await self.client.get("/api/users/u-ghost-142")

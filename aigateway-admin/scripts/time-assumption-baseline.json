@@ -2420,7 +2420,7 @@
     {
       "path": "gateway/src/identity/store_sqlite.rs",
       "rule": "R3",
-      "fingerprint": "cf329b7013a5df655ca5cd5e47b8f18033e0fc27fb342cfd629a232daaa57962",
+      "fingerprint": "1978f7bcd2628d16f38dec774a1fe895af7521423eef8791569a95b6418e1867",
       "reason": "SQLite 密钥读取固定 expires_at 列值回读断言，无真实时钟参与",
       "owner": "数据面测试（测试工程师）",
       "category": "fixed_input_parse"

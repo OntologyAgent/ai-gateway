@@ -227,12 +227,12 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
             let resolved = &u.record.resolved;
             (
                 resolved.organization.id.clone(),
-                resolved.team_id.clone(),
-                resolved.user_id.clone(),
-                resolved.project_id.clone(),
+                resolved.team_ref.clone(),
+                resolved.user_ref.clone(),
+                resolved.project_ref.clone(),
                 u.record.attributions.project.value.clone(),
                 resolved.key.id.clone(),
-                resolved.agent_id.clone(),
+                resolved.agent_ref.clone(),
             )
         });
         if let (

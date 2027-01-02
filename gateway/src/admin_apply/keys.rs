@@ -304,7 +304,7 @@ impl SealedKey {
         ));
         // `expose()` 调用处 1／2：哈希与前缀都从明文算，不另拼一份。
         let plain = secret.expose();
-        let key_hash = crate::identity::key_hash(plain.as_bytes());
+        let key_hash = crate::identity::query_digest(plain.as_bytes());
         // 随机部分固定 64 位十六进制，切口在倒数第 64 个字节处。
         let random_at = plain.len() - KEY_RANDOM_HEX_CHARS;
         let key_prefix = format!(

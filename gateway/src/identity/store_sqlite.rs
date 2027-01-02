@@ -13,8 +13,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
 use super::port::{
-    AgentRow, IdentityRows, KeyStore, MembershipRow, OrganizationRow, ProjectRow, StoreFuture,
-    StoreUnavailable, TeamRow, UserRow, VirtualKeyRow,
+    AgentFact, IdentityFacts, KeyFacts, KeyStore, OrgMembershipFact, OrganizationFact, ProjectFact,
+    StoreFuture, StoreUnavailable, SubjectFacts, TeamFact, TeamMembershipFact, UserFact,
 };
 use super::KeyResolver;
 use crate::schema::OptionalColumns;
@@ -273,13 +273,16 @@ fn optional_text(row: &SqliteRow, column: &str) -> Result<Option<String>, StoreU
     }
 }
 
-/// 新模型的关联行：按 key 上已有的归属列逐项读取，缺表/读失败都算存储不可用（失败关闭）。
-async fn load_lite_rows(
+/// 按密钥声明的归属引用逐项取回主体事实、候选组织与成员关系记录。
+///
+/// 只做取数：不预选有效组织、不判断成员关系是否必需、不对空值或可缺列折叠业务默认。
+/// 必需列缺失或为空按存储不可用失败关闭；可缺列或可空标志只交回无值。
+async fn load_subject_facts(
     pool: &SqlitePool,
-    key: &VirtualKeyRow,
+    key: &KeyFacts,
     columns: OptionalColumns,
-) -> Result<IdentityRows, StoreUnavailable> {
-    let team = match key.team_id.as_deref() {
+) -> Result<IdentityFacts, StoreUnavailable> {
+    let team = match key.team_ref.as_deref() {
         Some(id) => {
             let sql = if columns.team_models {
                 "SELECT id, tenant_id, organization_id, enabled, models FROM teams WHERE id = ?1"
@@ -292,19 +295,19 @@ async fn load_lite_rows(
                 .await
                 .map_err(|_| StoreUnavailable)?
                 .map(|row| {
-                    Ok::<TeamRow, StoreUnavailable>(TeamRow {
+                    Ok::<TeamFact, StoreUnavailable>(TeamFact {
                         id: required(text(&row, "id")?)?,
-                        tenant_id: required(text(&row, "tenant_id")?)?,
-                        organization_id: text(&row, "organization_id")?,
-                        enabled: required(flag(&row, "enabled")?)?,
-                        models: optional_text(&row, "models")?,
+                        tenant: required(text(&row, "tenant_id")?)?,
+                        organization_ref: text(&row, "organization_id")?,
+                        active: required(flag(&row, "enabled")?)?,
+                        model_limit_raw: optional_text(&row, "models")?,
                     })
                 })
                 .transpose()?
         }
         None => None,
     };
-    let project = match key.project_id.as_deref() {
+    let project = match key.project_ref.as_deref() {
         Some(id) => {
             let sql = if columns.project_models {
                 "SELECT id, tenant_id, team_id, enabled, models FROM projects WHERE id = ?1"
@@ -317,36 +320,36 @@ async fn load_lite_rows(
                 .await
                 .map_err(|_| StoreUnavailable)?
                 .map(|row| {
-                    Ok::<ProjectRow, StoreUnavailable>(ProjectRow {
+                    Ok::<ProjectFact, StoreUnavailable>(ProjectFact {
                         id: required(text(&row, "id")?)?,
-                        tenant_id: required(text(&row, "tenant_id")?)?,
-                        team_id: text(&row, "team_id")?,
-                        enabled: required(flag(&row, "enabled")?)?,
-                        models: optional_text(&row, "models")?,
+                        tenant: required(text(&row, "tenant_id")?)?,
+                        team_ref: text(&row, "team_id")?,
+                        active: required(flag(&row, "enabled")?)?,
+                        model_limit_raw: optional_text(&row, "models")?,
                     })
                 })
                 .transpose()?
         }
         None => None,
     };
-    let user = match key.user_id.as_deref() {
+    let user = match key.user_ref.as_deref() {
         Some(id) => sqlx::query("SELECT id, tenant_id, enabled, status FROM users WHERE id = ?1")
             .bind(id)
             .fetch_optional(pool)
             .await
             .map_err(|_| StoreUnavailable)?
             .map(|row| {
-                Ok::<UserRow, StoreUnavailable>(UserRow {
+                Ok::<UserFact, StoreUnavailable>(UserFact {
                     id: required(text(&row, "id")?)?,
-                    tenant_id: required(text(&row, "tenant_id")?)?,
-                    enabled: required(flag(&row, "enabled")?)?,
-                    status: required(text(&row, "status")?)?,
+                    tenant: required(text(&row, "tenant_id")?)?,
+                    active: required(flag(&row, "enabled")?)?,
+                    account_state_raw: required(text(&row, "status")?)?,
                 })
             })
             .transpose()?,
         None => None,
     };
-    let agent = match key.agent_id.as_deref() {
+    let agent = match key.agent_ref.as_deref() {
         Some(id) => {
             sqlx::query("SELECT id, tenant_id, enabled, kill_switch FROM agents WHERE id = ?1")
                 .bind(id)
@@ -354,127 +357,148 @@ async fn load_lite_rows(
                 .await
                 .map_err(|_| StoreUnavailable)?
                 .map(|row| {
-                    Ok::<AgentRow, StoreUnavailable>(AgentRow {
+                    Ok::<AgentFact, StoreUnavailable>(AgentFact {
                         id: required(text(&row, "id")?)?,
-                        tenant_id: required(text(&row, "tenant_id")?)?,
-                        enabled: required(flag(&row, "enabled")?)?,
-                        kill_switch: flag(&row, "kill_switch")?.unwrap_or(false),
+                        tenant: required(text(&row, "tenant_id")?)?,
+                        active: required(flag(&row, "enabled")?)?,
+                        stop_switch: flag(&row, "kill_switch")?,
                     })
                 })
                 .transpose()?
         }
         None => None,
     };
-    let effective_org = key
-        .organization_id
-        .clone()
-        .or_else(|| team.as_ref().and_then(|t| t.organization_id.clone()));
-    let organization = match effective_org.as_deref() {
-        Some(id) => {
-            let sql = if columns.org_models {
-                "SELECT id, tenant_id, kind, enabled, models FROM organizations WHERE id = ?1"
-            } else {
-                "SELECT id, tenant_id, kind, enabled, NULL AS models FROM organizations WHERE id = ?1"
-            };
-            sqlx::query(sql)
-                .bind(id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|_| StoreUnavailable)?
-                .map(|row| {
-                    Ok::<OrganizationRow, StoreUnavailable>(OrganizationRow {
-                        id: required(text(&row, "id")?)?,
-                        tenant_id: required(text(&row, "tenant_id")?)?,
-                        kind: required(text(&row, "kind")?)?,
-                        enabled: required(flag(&row, "enabled")?)?,
-                        models: optional_text(&row, "models")?,
-                    })
-                })
-                .transpose()?
+    // 候选组织引用：密钥声明的组织引用与团队声明的组织引用，去重后逐项取回，不预选。
+    let mut candidate_refs: Vec<String> = Vec::new();
+    if let Some(id) = key.organization_ref.as_deref() {
+        candidate_refs.push(id.to_string());
+    }
+    if let Some(id) = team
+        .as_ref()
+        .and_then(|team| team.organization_ref.as_deref())
+    {
+        if !candidate_refs.iter().any(|known| known == id) {
+            candidate_refs.push(id.to_string());
         }
-        None => None,
-    };
-    let org_membership = match (key.user_id.as_deref(), effective_org.as_deref()) {
-        (Some(user), Some(org)) => sqlx::query(
-            "SELECT enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
-        )
-        .bind(user)
-        .bind(org)
-        .fetch_optional(pool)
-        .await
-        .map_err(|_| StoreUnavailable)?
-        .map(|row| {
-            Ok::<MembershipRow, StoreUnavailable>(MembershipRow {
-                enabled: required(flag(&row, "enabled")?)?,
+    }
+    let mut candidate_organizations = Vec::new();
+    for id in &candidate_refs {
+        let sql = if columns.org_models {
+            "SELECT id, tenant_id, kind, enabled, models FROM organizations WHERE id = ?1"
+        } else {
+            "SELECT id, tenant_id, kind, enabled, NULL AS models FROM organizations WHERE id = ?1"
+        };
+        let found = sqlx::query(sql)
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| StoreUnavailable)?
+            .map(|row| {
+                Ok::<OrganizationFact, StoreUnavailable>(OrganizationFact {
+                    id: required(text(&row, "id")?)?,
+                    tenant: required(text(&row, "tenant_id")?)?,
+                    org_type_raw: required(text(&row, "kind")?)?,
+                    active: required(flag(&row, "enabled")?)?,
+                    model_limit_raw: optional_text(&row, "models")?,
+                })
             })
-        })
-        .transpose()?,
-        _ => None,
-    };
-    let team_membership = match (key.team_id.as_deref(), key.user_id.as_deref()) {
-        (Some(team), Some(user)) => {
+            .transpose()?;
+        if let Some(organization) = found {
+            candidate_organizations.push(organization);
+        }
+    }
+    // 组织成员关系：已声明用户 × 各候选组织，逐项取回，不判断是否必需。
+    let mut org_membership_records = Vec::new();
+    if let Some(user) = key.user_ref.as_deref() {
+        for org in &candidate_refs {
+            let record = sqlx::query(
+                "SELECT enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
+            )
+            .bind(user)
+            .bind(org)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| StoreUnavailable)?
+            .map(|row| {
+                Ok::<OrgMembershipFact, StoreUnavailable>(OrgMembershipFact {
+                    organization_ref: org.clone(),
+                    active: required(flag(&row, "enabled")?)?,
+                })
+            })
+            .transpose()?;
+            if let Some(record) = record {
+                org_membership_records.push(record);
+            }
+        }
+    }
+    // 团队成员关系：已声明团队 × 已声明用户，逐项取回，不判断是否必需。
+    let mut team_membership_records = Vec::new();
+    if let (Some(team_id), Some(user_id)) = (key.team_ref.as_deref(), key.user_ref.as_deref()) {
+        let record =
             sqlx::query("SELECT enabled FROM team_memberships WHERE team_id = ?1 AND user_id = ?2")
-                .bind(team)
-                .bind(user)
+                .bind(team_id)
+                .bind(user_id)
                 .fetch_optional(pool)
                 .await
                 .map_err(|_| StoreUnavailable)?
                 .map(|row| {
-                    Ok::<MembershipRow, StoreUnavailable>(MembershipRow {
-                        enabled: required(flag(&row, "enabled")?)?,
+                    Ok::<TeamMembershipFact, StoreUnavailable>(TeamMembershipFact {
+                        team_ref: team_id.to_string(),
+                        active: required(flag(&row, "enabled")?)?,
                     })
                 })
-                .transpose()?
+                .transpose()?;
+        if let Some(record) = record {
+            team_membership_records.push(record);
         }
-        _ => None,
-    };
-    Ok(IdentityRows {
+    }
+    Ok(IdentityFacts {
         key: None,
-        organization,
-        user,
-        team,
-        project,
-        agent,
-        org_membership,
-        team_membership,
+        subject: Some(SubjectFacts {
+            user,
+            team,
+            project,
+            agent,
+            org_membership_records,
+            team_membership_records,
+        }),
+        candidate_organizations,
     })
 }
 
 impl KeyStore for SqliteKeyStore {
-    fn load<'a>(&'a self, key_hash: &'a str) -> StoreFuture<'a, IdentityRows> {
+    fn load<'a>(&'a self, query_digest: &'a str) -> StoreFuture<'a, IdentityFacts> {
         Box::pin(async move {
             let Some(row) = sqlx::query(sqlx::AssertSqlSafe(load_sql(self.optional_columns)))
-                .bind(key_hash)
+                .bind(query_digest)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|_| StoreUnavailable)?
             else {
-                return Ok(IdentityRows::default());
+                return Ok(IdentityFacts::default());
             };
 
-            let key = VirtualKeyRow {
+            let key = KeyFacts {
                 id: required(text(&row, "k_id")?)?,
-                tenant_id: required(text(&row, "k_tenant")?)?,
-                key_hash: required(text(&row, "k_hash")?)?,
-                enabled: required(flag(&row, "k_enabled")?)?,
-                default_project_id: optional_text(&row, "k_project")?,
-                default_application_id: optional_text(&row, "k_application")?,
-                default_tool_id: optional_text(&row, "k_tool")?,
-                expires_at: optional_text(&row, "k_expires_at")?,
-                allowed_models: optional_text(&row, "k_allowed_models")?,
-                blocked: optional_flag(&row, "k_blocked")?.unwrap_or(false),
-                user_id: optional_text(&row, "k_own_user")?,
-                organization_id: optional_text(&row, "k_own_org")?,
-                team_id: optional_text(&row, "k_own_team")?,
-                project_id: optional_text(&row, "k_own_project")?,
-                agent_id: optional_text(&row, "k_own_agent")?,
-                is_service_account: optional_flag(&row, "k_service_account")?.unwrap_or(false),
+                tenant: required(text(&row, "k_tenant")?)?,
+                query_digest: required(text(&row, "k_hash")?)?,
+                active: required(flag(&row, "k_enabled")?)?,
+                banned: optional_flag(&row, "k_blocked")?,
+                expiry_raw: optional_text(&row, "k_expires_at")?,
+                model_allowlist_raw: optional_text(&row, "k_allowed_models")?,
+                default_project_ref: optional_text(&row, "k_project")?,
+                default_application_ref: optional_text(&row, "k_application")?,
+                default_tool_ref: optional_text(&row, "k_tool")?,
+                user_ref: optional_text(&row, "k_own_user")?,
+                organization_ref: optional_text(&row, "k_own_org")?,
+                team_ref: optional_text(&row, "k_own_team")?,
+                project_ref: optional_text(&row, "k_own_project")?,
+                agent_ref: optional_text(&row, "k_own_agent")?,
+                service_account: optional_flag(&row, "k_service_account")?,
             };
-            let lite = load_lite_rows(&self.pool, &key, self.optional_columns).await?;
-            Ok(IdentityRows {
-                key: Some(key),
-                ..lite
-            })
+            let mut facts = load_subject_facts(&self.pool, &key, self.optional_columns).await?;
+            facts.key = Some(key);
+            Ok(facts)
         })
     }
 }
@@ -526,8 +550,8 @@ mod tests {
         assert!(!schema.contains("cannot be read"), "{schema}");
     }
 
-    use crate::identity::key_hash;
-    use crate::identity::port::{IdentityRows, KeyStore};
+    use crate::identity::port::{IdentityFacts, KeyStore};
+    use crate::identity::query_digest;
     use sqlx::sqlite::SqliteConnectOptions;
     use std::path::PathBuf;
 
@@ -577,7 +601,7 @@ mod tests {
             sqlx::query(seed).execute(&pool).await.expect("seed");
         }
         sqlx::query("INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id) VALUES ('k1','t1',?1,1,'u1','o1')")
-            .bind(key_hash(b"plain"))
+            .bind(query_digest(b"plain"))
             .execute(&pool)
             .await
             .expect("seed key");
@@ -616,17 +640,17 @@ mod tests {
         pool.close().await;
     }
 
-    async fn open_and_load(path: &Path) -> (OptionalColumns, IdentityRows) {
+    async fn open_and_load(path: &Path) -> (OptionalColumns, IdentityFacts) {
         let (resolver, columns) = SqliteKeyResolver::open(path)
             .await
             .expect("open read-only resolver");
-        let rows = resolver
+        let facts = resolver
             .store
-            .load(&key_hash(b"plain"))
+            .load(&query_digest(b"plain"))
             .await
             .expect("load");
         let _ = std::fs::remove_file(path);
-        (columns, rows)
+        (columns, facts)
     }
 
     const ALL_OPTIONAL_COLUMNS: &[&str] = &[
@@ -657,11 +681,11 @@ mod tests {
                 org_models: false,
             }
         );
-        let key = rows.key.expect("key row");
-        assert_eq!(key.default_project_id.as_deref(), Some("proj-1"));
-        assert_eq!(key.default_application_id.as_deref(), Some("app-1"));
-        assert_eq!(key.default_tool_id.as_deref(), Some("tool-1"));
-        assert_eq!(key.expires_at.as_deref(), Some("2999-12-31T23:59:59Z"));
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.default_project_ref.as_deref(), Some("proj-1"));
+        assert_eq!(key.default_application_ref.as_deref(), Some("app-1"));
+        assert_eq!(key.default_tool_ref.as_deref(), Some("tool-1"));
+        assert_eq!(key.expiry_raw.as_deref(), Some("2999-12-31T23:59:59Z"));
     }
 
     #[tokio::test]
@@ -669,9 +693,9 @@ mod tests {
         let path = attribution_db(&[], None).await;
         let (columns, rows) = open_and_load(&path).await;
         assert_eq!(columns, OptionalColumns::default());
-        let key = rows.key.expect("key row");
-        assert_eq!(key.default_project_id, None);
-        assert_eq!(key.expires_at, None);
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.default_project_ref, None);
+        assert_eq!(key.expiry_raw, None);
     }
 
     #[tokio::test]
@@ -679,9 +703,9 @@ mod tests {
         let path = attribution_db(ALL_OPTIONAL_COLUMNS, None).await;
         let (columns, rows) = open_and_load(&path).await;
         assert!(columns.expires_at);
-        let key = rows.key.expect("key row");
-        assert_eq!(key.default_project_id, None);
-        assert_eq!(key.expires_at, None);
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.default_project_ref, None);
+        assert_eq!(key.expiry_raw, None);
     }
 
     #[tokio::test]
@@ -696,10 +720,10 @@ mod tests {
                 ..OptionalColumns::default()
             }
         );
-        let key = rows.key.expect("key row");
-        assert_eq!(key.default_project_id.as_deref(), Some("proj-1"));
-        assert_eq!(key.default_application_id, None);
-        assert_eq!(key.expires_at, None);
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.default_project_ref.as_deref(), Some("proj-1"));
+        assert_eq!(key.default_application_ref, None);
+        assert_eq!(key.expiry_raw, None);
     }
 
     #[tokio::test]
@@ -714,9 +738,9 @@ mod tests {
                 ..OptionalColumns::default()
             }
         );
-        let key = rows.key.expect("key row");
-        assert_eq!(key.expires_at.as_deref(), Some("2000-01-01T00:00:00Z"));
-        assert_eq!(key.default_project_id, None);
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.expiry_raw.as_deref(), Some("2000-01-01T00:00:00Z"));
+        assert_eq!(key.default_project_ref, None);
     }
 
     #[test]
@@ -752,12 +776,13 @@ mod tests {
     async fn load_reads_new_model_related_rows() {
         let path = attribution_db(&[], None).await;
         let (_, rows) = open_and_load(&path).await;
-        let key = rows.key.expect("key row");
-        assert_eq!(key.user_id.as_deref(), Some("u1"));
-        assert_eq!(key.organization_id.as_deref(), Some("o1"));
-        assert_eq!(rows.user.expect("user").id, "u1");
-        assert!(rows.org_membership.expect("org membership").enabled);
-        assert_eq!(rows.organization.expect("organization").id, "o1");
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.user_ref.as_deref(), Some("u1"));
+        assert_eq!(key.organization_ref.as_deref(), Some("o1"));
+        let subject = rows.subject.expect("subject facts");
+        assert_eq!(subject.user.expect("user").id, "u1");
+        assert!(subject.org_membership_records[0].active);
+        assert_eq!(rows.candidate_organizations[0].id, "o1");
     }
 
     #[tokio::test]

@@ -12,6 +12,8 @@
 //! - key 不存在 → `Ok(None)`；key 存在但链不成立 → `Err(ChainBroken)`；两者都失败关闭；
 //! - 带到期时间的 key 到点即不通过，恰好等于到期时刻也算过期；到期值读不出来同样不通过。
 
+#[path = "store_adapter.rs"]
+pub(crate) mod adapter;
 mod port;
 pub(crate) mod store_sqlite;
 
@@ -1266,6 +1268,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod store_adapter_contract_285_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

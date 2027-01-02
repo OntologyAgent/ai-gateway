@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::config::Config;
 use crate::identity::VirtualKeyResolver;
-use crate::schema::OptionalColumns;
+use crate::schema::{CapabilitySnapshot, SchemaSource};
 
 // ─── AppState ─────────────────────────────────────────────────────────────────
 
@@ -19,11 +19,13 @@ pub struct AppState {
     pub client: reqwest::Client,
     /// 主题1：声明了 key 库时为虚拟 key 解析器；`None` = 静态 token 模式。
     pub identity: Option<Arc<dyn VirtualKeyResolver>>,
-    /// 密钥库四个可选列的启动探测结果，给 `GET /admin/schema` 报「网关认不认得到期列」。
+    /// 密钥库适配器在启动时给出的不透明能力快照，管理面只透传、不解释字段。
     ///
     /// 没接密钥库时为空。只在启动时探一次：之后手工加的列要重启网关才认，所以它回答的是
     /// 「网关**启动时**看到了什么」，不是「库里现在有什么」。
-    pub key_columns: Option<OptionalColumns>,
+    pub key_capabilities: Option<CapabilitySnapshot>,
+    /// 密钥库结构报告来源（当前存储为 SQLite 适配器）；没接当前存储时为空，按未配置口径。
+    pub schema_source: Option<Arc<dyn SchemaSource>>,
     /// 主题2：用量事件投递口。是否产出事件取决于有没有完整身份（见 `UsageContext`）。
     pub usage: crate::usage::sender::ObservationSender,
     /// 统计时区偏移（分钟）：网关启动时从登记快照取，重载时更新；用量写入与重载共用这一个原子值。

@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -40,6 +41,12 @@ CONTACT_NAME = "组织联系人480"
 CONTACT_EMAIL = "contact-480@example.invalid"
 PASSWORD_SENTINEL = "PASSWORD-SENTINEL-480"
 TIMELINE_AUTH_DETAIL_SENTINEL = "AUTH-DETAIL-SENTINEL-480"
+# F-1 契约用例：固定非整分钟时刻与对应用量日（用于精确推导未舍入的预计耗尽时间）
+F1_FIXED_NOW = datetime(2026, 12, 15, 10, 7, 31, 250000, tzinfo=timezone.utc)
+F1_ROUTE_NOW = datetime(2026, 12, 15, 10, 7, 31, tzinfo=timezone.utc)
+F1_USAGE_DAY = "2026-12-15"
+F1_EXPECTED_EXHAUST_AT = "2026-12-15T20:15:02Z"
+USAGE_DAILY_REQUIRED_COLUMNS = ("day", "org_id", "model", "calls", "tokens_in", "tokens_out", "cached_tokens")
 
 IDENTITY_DDL_TEMPLATE = """
 CREATE TABLE organizations (
@@ -96,9 +103,30 @@ class OrgOverview480Base(PortalTestBase):
         self.expired_at = (self.now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.created_at = (self.now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.hashes: dict[str, str] = {}
+        # F-1 实现已撤销整点舍入：预计耗尽时间随机读取时刻变化（剩余/已用倍数放大）。
+        # 冻结治理模块时钟，让同一用例内多次读取按同一 now 计算，断言稳定可复现。
+        self._governance_clock = self._freeze_governance_clock(self.now)
+        self._governance_clock.start()
         self._rebuild_identity_db()
         self._ensure_registry_changes()
         self._ensure_usage_events()
+
+    async def asyncTearDown(self) -> None:
+        self._governance_clock.stop()
+        await super().asyncTearDown()
+
+    def _freeze_governance_clock(self, fixed: datetime):
+        """把配额预计耗尽估算使用的治理模块时钟冻结到固定时刻。"""
+        real_datetime = governance.datetime
+
+        class _FrozenDatetime(real_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return fixed.replace(tzinfo=None)
+                return fixed.astimezone(tz)
+
+        return mock.patch.object(governance, "datetime", _FrozenDatetime)
 
     # ── 夹具：身份库 ────────────────────────────────────────────────────────
 
@@ -263,6 +291,88 @@ class OrgOverview480Base(PortalTestBase):
 
     # ── 夹具助手 ────────────────────────────────────────────────────────────
 
+    def _usage_db_missing_column(self, column: str) -> Path:
+        """临时用量库副本：缺一个 usage_daily 必需列（org_id 在主键内，重建表省略该列）。"""
+        if column not in USAGE_DAILY_REQUIRED_COLUMNS:
+            raise ValueError(column)
+        target = Path(self.tmp.name) / f"usage-missing-{column}-480.db"
+        shutil.copy(self.usage, target)
+        conn = sqlite3.connect(target)
+        try:
+            if column == "org_id":
+                conn.executescript(
+                    """
+                    ALTER TABLE usage_daily RENAME TO usage_daily_full;
+                    CREATE TABLE usage_daily (
+                        day TEXT, org_kind TEXT, project_id TEXT, application_id TEXT,
+                        virtual_key_id TEXT, model TEXT, provider TEXT, endpoint_id TEXT,
+                        status_code INTEGER, calls INTEGER, failed INTEGER, rejected INTEGER,
+                        tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER,
+                        not_captured INTEGER, last_ts TEXT
+                    );
+                    INSERT INTO usage_daily SELECT day, org_kind, project_id, application_id,
+                        virtual_key_id, model, provider, endpoint_id, status_code, calls, failed,
+                        rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts
+                    FROM usage_daily_full;
+                    DROP TABLE usage_daily_full;
+                    """
+                )
+            else:
+                conn.execute(f"ALTER TABLE usage_daily DROP COLUMN {column}")
+            conn.commit()
+        finally:
+            conn.close()
+        return target
+
+    def _usage_db_corrupt(self) -> Path:
+        target = Path(self.tmp.name) / "usage-corrupt-480.db"
+        target.write_text("not a sqlite database", encoding="utf-8")
+        return target
+
+    def _write_f1_fixed_usage_db(self) -> Path:
+        """F-1 固定时刻用量库：org-a 当天 calls=5（对 day 周期 max_requests=10 推导未舍入耗尽时刻）。"""
+        target = Path(self.tmp.name) / "usage-f1-fixed-480.db"
+        conn = sqlite3.connect(target)
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE usage_daily (
+                    day TEXT, org_id TEXT, org_kind TEXT, project_id TEXT, application_id TEXT,
+                    virtual_key_id TEXT, model TEXT, provider TEXT, endpoint_id TEXT,
+                    status_code INTEGER, calls INTEGER, failed INTEGER, rejected INTEGER,
+                    tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER,
+                    not_captured INTEGER, last_ts TEXT,
+                    PRIMARY KEY(day, org_id, org_kind, project_id, application_id,
+                                virtual_key_id, model, provider, endpoint_id, status_code)
+                );
+                INSERT INTO usage_meta VALUES ('day_offset_minutes', '0');
+                """
+            )
+            conn.execute(
+                "INSERT INTO usage_daily VALUES (?, 'org-a', 'internal', 'p-a', '', 'k-a', 'm-alpha', "
+                "'p-a', 'e-alpha-chat', 200, 5, 0, 0, 50, 20, 0, 0, ?)",
+                (F1_USAGE_DAY, F1_USAGE_DAY + "T08:00:00Z"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return target
+
+    def _registry_copy_with_org_a_day_policy(self) -> Path:
+        target = Path(self.tmp.name) / "registry-f1-fixed-480.db"
+        shutil.copy(self.registry, target)
+        conn = sqlite3.connect(target)
+        try:
+            conn.execute(
+                "UPDATE quota_policies SET period='day', max_amount_micros=NULL, max_tokens=NULL, "
+                "max_requests=10 WHERE scope_kind='org' AND scope_id='org-a'"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return target
+
     def _new_external_account(self, login: str) -> str:
         account, invite = self.store.create_account(login, "external", login, created_by=self.root_id)
         self.store.accept_invite(invite["token"], PASSWORD)
@@ -396,8 +506,12 @@ class OrgOverview480Base(PortalTestBase):
     def _parse_ts(value: str) -> datetime:
         return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
-    def _assert_quota_policy_matches(self, policy: dict | None, expected: dict) -> None:
-        self.assertIsInstance(policy, dict, "配额状态 ok 时必须带 policy")
+    # 同源配额读取间只允许秒级差异；实现已撤销整点舍入，时钟在用例内冻结（F-1），
+    # 这里保留数秒容差同时仍能拦住整点舍入（30 分钟级偏差）。
+    EXPECTED_EXHAUST_TOLERANCE_SECONDS = 5
+
+    def _assert_quota_policy_matches(self, policy: dict | None, expected: dict, label: str = "") -> None:
+        self.assertIsInstance(policy, dict, "配额状态 ok 时必须带 policy" if not label else label)
         if not isinstance(policy, dict):
             return
         for field in (
@@ -405,18 +519,66 @@ class OrgOverview480Base(PortalTestBase):
             "limit_mode", "overage_action", "reason", "usage", "used_percent", "remaining", "over_by",
             "expected_exhaust_dimension",
         ):
-            self.assertIn(field, policy, field)
-            self.assertEqual(policy.get(field), expected.get(field), field)
-        self.assertIn("expected_exhaust_at", policy)
+            self.assertIn(field, policy, (label, field))
+            self.assertEqual(policy.get(field), expected.get(field), (label, field))
+        self.assertIn("expected_exhaust_at", policy, label)
         if expected.get("expected_exhaust_at") is None:
-            self.assertIsNone(policy.get("expected_exhaust_at"))
+            self.assertIsNone(policy.get("expected_exhaust_at"), label)
         else:
-            self.assertIsNotNone(policy.get("expected_exhaust_at"))
+            self.assertIsNotNone(policy.get("expected_exhaust_at"), label)
             delta = abs(
                 (self._parse_ts(policy["expected_exhaust_at"]) - self._parse_ts(expected["expected_exhaust_at"]))
                 .total_seconds()
             )
-            self.assertLessEqual(delta, 10, "预计耗尽时间在同源计算间只允许秒级差异")
+            self.assertLessEqual(
+                delta, self.EXPECTED_EXHAUST_TOLERANCE_SECONDS,
+                f"{label} 预计耗尽时间在同源计算间只允许秒级差异（实际 {delta}s）",
+            )
+
+    def _assert_quota_matches(self, actual: dict, expected: dict, label: str = "") -> None:
+        """整对象比对 quota{status,reason,reason_text,policy}：除 expected_exhaust_at 外逐字段精确等值。"""
+        self.assertIsInstance(actual, dict, label)
+        for field in ("status", "reason", "reason_text"):
+            self.assertEqual(actual.get(field), expected.get(field), (label, "quota." + field))
+        actual_policy = actual.get("policy")
+        expected_policy = expected.get("policy")
+        if expected.get("status") == "ok":
+            self._assert_quota_policy_matches(actual_policy, expected_policy or {}, label)
+        elif expected_policy is None:
+            self.assertIsNone(actual_policy, label)
+        else:
+            self.assertIsInstance(actual_policy, dict, label)
+            if not isinstance(actual_policy, dict):
+                return
+            for field, value in expected_policy.items():
+                self.assertEqual(actual_policy.get(field), value, (label, "quota.policy." + field))
+
+    def _assert_quota_policy_unavailable(
+        self,
+        policy: dict | None,
+        expected_limits: dict | None = None,
+        *,
+        reason: str = "usage_summary_not_ready",
+        reason_tokens: tuple[str, ...] = ("admin migrate --usage",),
+        label: str = "",
+    ) -> None:
+        """F-2 失败关闭：上限保留、用量相关字段全 null、不伪造 0，并带可读原因。"""
+        if not isinstance(policy, dict):
+            self.fail(f"{label} 配额不可算时必须保留策略上限对象：{policy!r}")
+        if expected_limits is not None:
+            for field in ("max_amount_micros", "max_tokens", "max_requests"):
+                self.assertEqual(policy.get(field), expected_limits.get(field), (label, field))
+        else:
+            for field in ("max_amount_micros", "max_tokens", "max_requests"):
+                self.assertIn(field, policy, (label, field))
+        self.assertEqual(policy.get("usage_status"), "unavailable", label)
+        self.assertEqual(policy.get("usage_reason"), reason, label)
+        reason_text = str(policy.get("usage_reason_text") or "")
+        for token in reason_tokens:
+            self.assertIn(token, reason_text, label)
+        for field in ("usage", "remaining", "over_by", "used_percent",
+                      "expected_exhaust_at", "expected_exhaust_dimension"):
+            self.assertIsNone(policy.get(field), (label, field))
 
     def _assert_usage_fields_null(self, policy: dict) -> None:
         for field in ("usage", "remaining", "over_by"):
@@ -550,7 +712,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             self.assertEqual(chat_row["team_count"], page_row["team_count"], org_id)
             self.assertEqual(chat_row["project_count"], page_row["project_count"], org_id)
             self.assertEqual(chat_row["usage"], page_row["usage"], org_id)
-            self.assertEqual(chat_row["quota"], page_row["quota"], org_id)
+            self._assert_quota_matches(chat_row["quota"], page_row["quota"], org_id)
         self.assertEqual(crow["org-a"]["keys_enabled"], 5, "对话 keys_enabled 对齐页面启用中公式（含封禁/停用主体）")
         self.assertEqual(crow["org-c"]["quota"]["status"], "not_configured")
         for item in crow.values():
@@ -765,7 +927,9 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
                         delta = abs(
                             (self._parse_ts(row[field]) - self._parse_ts(value)).total_seconds()
                         )
-                        self.assertLessEqual(delta, 10, (scope_key, field))
+                        self.assertLessEqual(
+                            delta, self.EXPECTED_EXHAUST_TOLERANCE_SECONDS, (scope_key, field)
+                        )
                 else:
                     self.assertEqual(row.get(field), value, (scope_key, field))
         # 新增状态字段
@@ -794,6 +958,365 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         for policy in sb["policies"]:
             self.assertEqual(policy.get("usage_status"), "ok")
         self._assert_no_secret_material(scoped.text, allow_contact=True, label="/api/quotas")
+
+    # ── F-1：预计耗尽时间不得整点舍入（契约） ────────────────────────────────
+
+    async def test_f1_expected_exhaustion_returns_unrounded_exact_time(self) -> None:
+        """F-1 契约：expected_exhaustion 返回按 now+用量精确推导的未舍入时刻，各读取面原样返回。"""
+        # 1) 直接契约：亚秒 now 截断到秒，结果仍非整点、非整分钟（UTC 日周期 10:07:31.25）
+        at, dimension = governance.expected_exhaustion(
+            {"max_requests": 10}, {"requests": 5}, now=F1_FIXED_NOW, period="day", offset_minutes=0
+        )
+        self.assertEqual((at, dimension), (F1_EXPECTED_EXHAUST_AT, "requests"))
+        at_text = str(at or "")
+        self.assertFalse(at_text.endswith(":00:00Z"), "预计耗尽时间不得被舍入到整点")
+        self.assertNotEqual(at_text[14:16], "00", "预计耗尽时间的分钟不得被整点对齐")
+        # 2) 统计时区偏移 +08:00 下的非整分钟时刻（本地 10:13:47 = UTC 02:13:47）
+        offset_at, offset_dim = governance.expected_exhaustion(
+            {"max_requests": 10}, {"requests": 5},
+            now=datetime(2026, 12, 15, 2, 13, 47, tzinfo=timezone.utc),
+            offset_minutes=480, period="day",
+        )
+        self.assertEqual((offset_at, offset_dim), ("2026-12-15T12:27:34Z", "requests"))
+        offset_text = str(offset_at or "")
+        self.assertNotEqual(offset_text[14:16], "00")
+        self.assertNotEqual(offset_text[17:19], "00")
+
+        # 3) 固定时钟与固定用量库：/api/quotas、页面目录/详情、对话、A2UI 原样返回未舍入时刻
+        self.use_account(self.root_id, "internal")
+        usage_db = self._write_f1_fixed_usage_db()
+        registry_db = self._registry_copy_with_org_a_day_policy()
+        with mock.patch.object(main, "USAGE_DB", str(usage_db)), \
+                mock.patch.object(main, "REGISTRY_DB", str(registry_db)), \
+                self._freeze_governance_clock(F1_ROUTE_NOW):
+            quotas = (await self.client.get("/api/quotas")).json()
+            qrow = next(
+                p for p in quotas["policies"] if p["scope_kind"] == "org" and p["scope_id"] == "org-a"
+            )
+            self.assertEqual(
+                (qrow.get("expected_exhaust_at"), qrow.get("expected_exhaust_dimension")),
+                (F1_EXPECTED_EXHAUST_AT, "requests"),
+            )
+            self.assertEqual(qrow["remaining"]["requests"], 5)
+
+            page_resp = await self.client.get("/api/organizations")
+            self.assertEqual(page_resp.status_code, 200, page_resp.text)
+            page_row = {r["id"]: r for r in page_resp.json()["organizations"]}["org-a"]
+            self.assertEqual(page_row["quota"]["status"], "ok", page_row["quota"])
+            self.assertEqual(
+                page_row["quota"]["policy"].get("expected_exhaust_at"), F1_EXPECTED_EXHAUST_AT,
+                "组织目录不得对预计耗尽时间做整点舍入",
+            )
+
+            detail_resp = await self.client.get("/api/organizations/org-a")
+            self.assertEqual(detail_resp.status_code, 200, detail_resp.text)
+            detail_quota = detail_resp.json()["quota"]
+            self.assertEqual(
+                detail_quota["policy"].get("expected_exhaust_at"), F1_EXPECTED_EXHAUST_AT
+            )
+            self._assert_quota_policy_matches(detail_quota["policy"], page_row["quota"]["policy"], "详情与目录")
+
+            listed = self._chat_run("list_organizations", {}, "platform_admin", self.root_id)
+            self.assertTrue(listed.get("ok"), listed)
+            chat_row = {r["id"]: r for r in listed["organizations"]}["org-a"]
+            self.assertEqual(
+                chat_row["quota"]["policy"].get("expected_exhaust_at"), F1_EXPECTED_EXHAUST_AT
+            )
+            self._assert_quota_matches(chat_row["quota"], page_row["quota"], "对话目录与页面")
+            chat_detail = self._chat_run("organization_detail", {"id": "org-a"}, "platform_admin", self.root_id)
+            self.assertTrue(chat_detail.get("ok"), chat_detail)
+            self.assertEqual(
+                chat_detail["quota"]["policy"].get("expected_exhaust_at"), F1_EXPECTED_EXHAUST_AT
+            )
+            self._assert_quota_policy_matches(
+                chat_detail["quota"]["policy"], detail_quota["policy"], "对话详情与页面"
+            )
+            blocks, diags = chat_a2ui.blocks_for_tool("list_organizations", listed, "t480f1")
+            self.assertEqual(diags, [], diags)
+            table = next(b for b in blocks if b.get("component") == "Table")
+            a_row = next(cells for cells in table["rows"] if str(cells[0]) == "org-a")
+            self.assertEqual(a_row[9], "请求剩 5", "A2UI 目录配额余量来自同一未舍入策略行")
+
+    # ── F-2：缺必需列/批量查询失败失败关闭（不伪造 0/未配置） ─────────────────
+
+    F2_ORG_LIMITS = {
+        "org-a": {"max_amount_micros": None, "max_tokens": 100000, "max_requests": 100},
+        "org-b": {"max_amount_micros": None, "max_tokens": None, "max_requests": 200},
+    }
+
+    async def test_f2_missing_usage_daily_columns_fail_closed_across_surfaces(self) -> None:
+        """F-2 回归：usage_daily 缺必需列（tokens_in/calls/org_id）时四类读取面与 /api/quotas 失败关闭。"""
+        self.use_account(self.root_id, "internal")
+        for column in ("tokens_in", "calls", "org_id"):
+            with self.subTest(column=column):
+                usage_db = self._usage_db_missing_column(column)
+                with mock.patch.object(main, "USAGE_DB", str(usage_db)):
+                    page = await self.client.get("/api/organizations")
+                    self.assertEqual(page.status_code, 200, page.text)
+                    rows = {r["id"]: r for r in page.json()["organizations"]}
+                    for org_id, limits in self.F2_ORG_LIMITS.items():
+                        quota = rows[org_id]["quota"]
+                        self.assertEqual(quota["status"], "unavailable", (column, org_id))
+                        self.assertEqual(quota.get("reason"), "usage_summary_not_ready", (column, org_id))
+                        reason_text = str(quota.get("reason_text") or "")
+                        self.assertIn("admin migrate --usage", reason_text, (column, org_id))
+                        self.assertIn(column, reason_text, (column, org_id))
+                        self._assert_quota_policy_unavailable(
+                            quota.get("policy"), limits,
+                            reason_tokens=("admin migrate --usage", column),
+                            label=f"{column}/{org_id}/目录",
+                        )
+                    self.assertEqual(rows["org-c"]["quota"]["status"], "not_configured")
+                    self.assertIsNone(rows["org-c"]["quota"].get("policy"))
+                    if column in ("calls", "org_id"):
+                        for org_id in ("org-a", "org-b", "org-c"):
+                            usage = rows[org_id]["usage"]
+                            self.assertEqual(usage.get("status"), "unavailable", (column, org_id))
+                            self.assertIsNone(usage.get("calls_30d"), (column, org_id))
+                            self.assertIn("用量库读不了", str(usage.get("reason_text") or ""), (column, org_id))
+                    else:
+                        self.assertEqual(rows["org-a"]["usage"]["status"], "ok")
+                        self.assertEqual(rows["org-a"]["usage"]["calls_30d"], 106)
+
+                    detail = await self.client.get("/api/organizations/org-a")
+                    self.assertEqual(detail.status_code, 200, detail.text)
+                    detail_body = detail.json()
+                    detail_quota = detail_body["quota"]
+                    self.assertEqual(detail_quota["status"], "unavailable", column)
+                    self.assertEqual(detail_quota["reason"], "usage_summary_not_ready", column)
+                    self.assertEqual(detail_quota["reason_text"], rows["org-a"]["quota"]["reason_text"])
+                    self._assert_quota_policy_unavailable(
+                        detail_quota.get("policy"), self.F2_ORG_LIMITS["org-a"],
+                        reason_tokens=("admin migrate --usage", column), label=f"{column}/详情",
+                    )
+                    if column in ("calls", "org_id"):
+                        self.assertEqual(detail_body["usage"].get("status"), "unavailable", column)
+                        self.assertIsNone(detail_body["usage"].get("calls_30d"), column)
+                        self.assertIn(detail_body["usage"].get("trend_7d"), (None, []), column)
+                        self.assertIn("用量库读不了", str(detail_body["usage"].get("reason_text") or ""))
+                    else:
+                        self.assertEqual(detail_body["usage"]["status"], "ok")
+                        self.assertEqual(detail_body["usage"]["calls_30d"], 106)
+
+                    listed = self._chat_run("list_organizations", {}, "platform_admin", self.root_id)
+                    self.assertTrue(listed.get("ok"), listed)
+                    crow = {r["id"]: r for r in listed["organizations"]}
+                    for org_id in ("org-a", "org-b", "org-c"):
+                        self._assert_quota_matches(
+                            crow[org_id]["quota"], rows[org_id]["quota"], f"{column}/{org_id}/对话"
+                        )
+                    self.assertEqual(crow["org-a"]["usage"]["status"], rows["org-a"]["usage"]["status"])
+                    chat_detail = self._chat_run("organization_detail", {"id": "org-a"}, "platform_admin", self.root_id)
+                    self.assertTrue(chat_detail.get("ok"), chat_detail)
+                    self._assert_quota_matches(chat_detail["quota"], detail_quota, f"{column}/对话详情")
+                    self.assertEqual(chat_detail["usage"]["status"], detail_body["usage"]["status"])
+
+                    # A2UI：目录与详情显示「暂时无法计算：原因」，不误报未配置、不显示假 0
+                    list_blocks, list_diags = chat_a2ui.blocks_for_tool("list_organizations", listed, "t480f2")
+                    self.assertEqual(list_diags, [], list_diags)
+                    table = next(b for b in list_blocks if b.get("component") == "Table")
+                    cell_rows = {str(cells[0]): [str(x) for x in cells] for cells in table["rows"]}
+                    self.assertEqual(
+                        cell_rows["org-a"][9], "暂时无法计算：" + rows["org-a"]["quota"]["reason_text"]
+                    )
+                    self.assertNotIn("未配置预算", cell_rows["org-a"])
+                    self.assertNotIn("未配置预算", cell_rows["org-b"])
+                    self.assertEqual(cell_rows["org-c"][9], "未配置预算")
+                    if column in ("calls", "org_id"):
+                        self.assertEqual(
+                            cell_rows["org-a"][8], "暂时无法计算：" + rows["org-a"]["usage"]["reason_text"]
+                        )
+                        self.assertNotEqual(cell_rows["org-a"][8], "0")
+                    else:
+                        self.assertEqual(cell_rows["org-a"][8], "106")
+                    detail_blocks, detail_diags = chat_a2ui.blocks_for_tool(
+                        "organization_detail", chat_detail, "t480f2"
+                    )
+                    self.assertEqual(detail_diags, [], detail_diags)
+                    overview = next(b for b in detail_blocks if b.get("title") == "组织概览")
+                    overview_values = {str(cells[0]): str(cells[1]) for cells in overview["rows"]}
+                    self.assertEqual(
+                        overview_values["配额余量"], "暂时无法计算：" + detail_quota["reason_text"]
+                    )
+                    self.assertNotIn("未配置预算", " ".join(overview_values.values()))
+                    if column in ("calls", "org_id"):
+                        self.assertEqual(
+                            overview_values["近 30 天调用"],
+                            "暂时无法计算：" + detail_body["usage"]["reason_text"],
+                        )
+                    else:
+                        self.assertEqual(overview_values["近 30 天调用"], "106")
+
+                    quotas = await self.client.get("/api/quotas")
+                    self.assertEqual(quotas.status_code, 200, quotas.text)
+                    qbody = quotas.json()
+                    self.assertEqual(qbody["read_status"], "ok")
+                    self.assertTrue(qbody["policies"])
+                    qrows = {(p["scope_kind"], p["scope_id"]): p for p in qbody["policies"]}
+                    for policy in qbody["policies"]:
+                        self._assert_quota_policy_unavailable(
+                            policy, reason_tokens=("admin migrate --usage", column),
+                            label=f"{column}/{policy.get('scope_kind')}:{policy.get('scope_id')}/quotas",
+                        )
+                    for org_id, limits in self.F2_ORG_LIMITS.items():
+                        qp = qrows[("org", org_id)]
+                        self.assertIn("admin migrate --usage", str(qp.get("usage_reason_text") or ""))
+                        self.assertIn(column, str(qp.get("usage_reason_text") or ""))
+                        for field, value in limits.items():
+                            self.assertEqual(qp.get(field), value, (column, org_id, field))
+
+    async def test_f2_batch_usage_read_failure_and_corrupt_db_fail_closed(self) -> None:
+        """F-2 回归：_org_usages_batch 不再吞 sqlite3.Error；批量读取失败/库损坏失败关闭不伪造 0。"""
+        # 1) 直接调用：未接/缺列/损坏用量库都必须上抛 sqlite3.Error（不再静默返回 {}）
+        policy = [{"scope_id": "org-a", "period": "month"}]
+        with self.assertRaises(sqlite3.Error):
+            governance._org_usages_batch(
+                None, str(self.admin), str(self.registry), policy, offset_minutes=0
+            )
+        with self.assertRaises(sqlite3.Error):
+            governance._org_usages_batch(
+                str(self._usage_db_missing_column("tokens_in")), str(self.admin), str(self.registry),
+                policy, offset_minutes=0,
+            )
+        with self.assertRaises(sqlite3.Error):
+            governance._org_usages_batch(
+                str(self._usage_db_corrupt()), str(self.admin), str(self.registry),
+                policy, offset_minutes=0,
+            )
+
+        self.use_account(self.root_id, "internal")
+
+        async def assert_org_surfaces_fail_closed(
+            *, reason: str, reason_tokens: tuple[str, ...], label: str
+        ) -> None:
+            page = await self.client.get("/api/organizations")
+            self.assertEqual(page.status_code, 200, page.text)
+            rows = {r["id"]: r for r in page.json()["organizations"]}
+            for org_id, limits in self.F2_ORG_LIMITS.items():
+                quota = rows[org_id]["quota"]
+                self.assertEqual(quota["status"], "unavailable", (label, org_id))
+                self.assertEqual(quota.get("reason"), reason, (label, org_id))
+                reason_text = str(quota.get("reason_text") or "")
+                for token in reason_tokens:
+                    self.assertIn(token, reason_text, (label, org_id))
+                self._assert_quota_policy_unavailable(
+                    quota.get("policy"), limits, reason=reason, reason_tokens=reason_tokens,
+                    label=f"{label}/{org_id}/目录",
+                )
+            self.assertEqual(rows["org-c"]["quota"]["status"], "not_configured", label)
+            self.assertIsNone(rows["org-c"]["quota"].get("policy"), label)
+
+            detail_resp = await self.client.get("/api/organizations/org-a")
+            self.assertEqual(detail_resp.status_code, 200, detail_resp.text)
+            detail_body = detail_resp.json()
+            detail_quota = detail_body["quota"]
+            self.assertEqual(detail_quota["status"], "unavailable", label)
+            self.assertEqual(detail_quota["reason"], reason, label)
+            self.assertEqual(detail_quota["reason_text"], rows["org-a"]["quota"]["reason_text"], label)
+            self._assert_quota_policy_unavailable(
+                detail_quota.get("policy"), self.F2_ORG_LIMITS["org-a"],
+                reason=reason, reason_tokens=reason_tokens, label=f"{label}/详情",
+            )
+
+            listed = self._chat_run("list_organizations", {}, "platform_admin", self.root_id)
+            self.assertTrue(listed.get("ok"), (label, listed))
+            crow = {r["id"]: r for r in listed["organizations"]}
+            for org_id in ("org-a", "org-b", "org-c"):
+                self._assert_quota_matches(
+                    crow[org_id]["quota"], rows[org_id]["quota"], f"{label}/{org_id}/对话"
+                )
+            chat_detail = self._chat_run("organization_detail", {"id": "org-a"}, "platform_admin", self.root_id)
+            self.assertTrue(chat_detail.get("ok"), (label, chat_detail))
+            self._assert_quota_matches(chat_detail["quota"], detail_quota, f"{label}/对话详情")
+
+            list_blocks, list_diags = chat_a2ui.blocks_for_tool("list_organizations", listed, "t480f2b")
+            self.assertEqual(list_diags, [], (label, list_diags))
+            table = next(b for b in list_blocks if b.get("component") == "Table")
+            cell_rows = {str(cells[0]): [str(x) for x in cells] for cells in table["rows"]}
+            for org_id in ("org-a", "org-b"):
+                self.assertEqual(
+                    cell_rows[org_id][9],
+                    "暂时无法计算：" + rows[org_id]["quota"]["reason_text"],
+                    (label, org_id),
+                )
+                self.assertNotIn("未配置预算", cell_rows[org_id], (label, org_id))
+                self.assertNotEqual(cell_rows[org_id][9].strip(), "0", (label, org_id))
+            self.assertEqual(cell_rows["org-c"][9], "未配置预算", label)
+            detail_blocks, detail_diags = chat_a2ui.blocks_for_tool(
+                "organization_detail", chat_detail, "t480f2b"
+            )
+            self.assertEqual(detail_diags, [], (label, detail_diags))
+            overview = next(b for b in detail_blocks if b.get("title") == "组织概览")
+            overview_values = {str(cells[0]): str(cells[1]) for cells in overview["rows"]}
+            self.assertEqual(
+                overview_values["配额余量"], "暂时无法计算：" + detail_quota["reason_text"], label
+            )
+            self.assertNotIn("未配置预算", " ".join(overview_values.values()), label)
+
+        # 2) 批量查询抛错（查询失败模拟）：组织四类读取面失败关闭，不归零
+        with mock.patch.object(
+            governance, "_org_usages_batch",
+            side_effect=sqlite3.OperationalError("database disk image is malformed"),
+        ):
+            await assert_org_surfaces_fail_closed(
+                reason="usage_db_unreadable",
+                reason_tokens=("用量库读不了", "database disk image is malformed"),
+                label="批量查询失败",
+            )
+            detail = (await self.client.get("/api/organizations/org-a")).json()
+            self.assertEqual(detail["usage"]["status"], "ok", "批量配额失败不应影响独立可读的目录用量")
+            self.assertEqual(detail["usage"]["calls_30d"], 106)
+
+        # 3) 用量库损坏：目录/详情/对话/A2UI 与 /api/quotas 全部失败关闭，不返回 0/未配置
+        with mock.patch.object(main, "USAGE_DB", str(self._usage_db_corrupt())):
+            await assert_org_surfaces_fail_closed(
+                reason="usage_db_unreadable",
+                reason_tokens=("用量库读不了",),
+                label="用量库损坏",
+            )
+            page = await self.client.get("/api/organizations")
+            rows = {r["id"]: r for r in page.json()["organizations"]}
+            for org_id in ("org-a", "org-b", "org-c"):
+                usage = rows[org_id]["usage"]
+                self.assertEqual(usage.get("status"), "unavailable", org_id)
+                self.assertIsNone(usage.get("calls_30d"), org_id)
+                self.assertIn("用量库读不了", str(usage.get("reason_text") or ""), org_id)
+            detail_body = (await self.client.get("/api/organizations/org-a")).json()
+            self.assertEqual(detail_body["usage"].get("status"), "unavailable")
+            self.assertIsNone(detail_body["usage"].get("calls_30d"))
+            self.assertIn(detail_body["usage"].get("trend_7d"), (None, []))
+            listed = self._chat_run("list_organizations", {}, "platform_admin", self.root_id)
+            crow = {r["id"]: r for r in listed["organizations"]}
+            for org_id in ("org-a", "org-b", "org-c"):
+                self._assert_quota_matches(crow[org_id]["quota"], rows[org_id]["quota"], f"损坏/{org_id}/对话")
+            table = next(
+                b for b in chat_a2ui.blocks_for_tool("list_organizations", listed, "t480f2c")[0]
+                if b.get("component") == "Table"
+            )
+            cell_rows = {str(cells[0]): [str(x) for x in cells] for cells in table["rows"]}
+            self.assertNotIn("未配置预算", cell_rows["org-a"])
+            self.assertEqual(cell_rows["org-c"][9], "未配置预算")
+            self.assertEqual(
+                cell_rows["org-a"][8], "暂时无法计算：" + rows["org-a"]["usage"]["reason_text"]
+            )
+
+            quotas = await self.client.get("/api/quotas")
+            self.assertEqual(quotas.status_code, 200, quotas.text)
+            qbody = quotas.json()
+            self.assertEqual(qbody["read_status"], "ok")
+            self.assertTrue(qbody["policies"])
+            qrows = {(p["scope_kind"], p["scope_id"]): p for p in qbody["policies"]}
+            for policy_row in qbody["policies"]:
+                self._assert_quota_policy_unavailable(
+                    policy_row, reason="usage_db_unreadable",
+                    reason_tokens=("用量库读不了",),
+                    label=f"损坏/{policy_row.get('scope_kind')}:{policy_row.get('scope_id')}/quotas",
+                )
+            for org_id, limits in self.F2_ORG_LIMITS.items():
+                qp = qrows[("org", org_id)]
+                self.assertIn("用量库读不了", str(qp.get("usage_reason_text") or ""))
+                for field, value in limits.items():
+                    self.assertEqual(qp.get(field), value, (org_id, field))
 
     # ── AC-2：详情全貌 ──────────────────────────────────────────────────────
 
@@ -1066,7 +1589,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             self.assertEqual(item["team_count"], page_row["team_count"], role)
             self.assertEqual(item["project_count"], page_row["project_count"], role)
             self.assertEqual(item["usage"], page_row["usage"], role)
-            self.assertEqual(item["quota"], page_row["quota"], role)
+            self._assert_quota_matches(item["quota"], page_row["quota"], role)
             self.assertEqual(
                 (item["keys"], item["keys_enabled"], item["team_count"], item["project_count"]),
                 (expected_keys, expected_enabled, expected_teams, expected_projects),
@@ -1107,7 +1630,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             self.assertEqual(item["keys"], page_row["key_count"])
             self.assertEqual(item["keys_enabled"], page_row["enabled_key_count"])
             self.assertEqual(item["usage"], page_row["usage"])
-            self.assertEqual(item["quota"], page_row["quota"])
+            self._assert_quota_matches(item["quota"], page_row["quota"], item["id"])
         self._assert_no_secret_material(json.dumps(listed, ensure_ascii=False), label="对话组织列表 platform_admin")
 
     async def test_ac3_chat_organization_detail_matches_page_no_contacts_timeline_secrets(self) -> None:

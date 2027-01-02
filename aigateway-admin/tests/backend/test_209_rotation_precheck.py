@@ -2169,7 +2169,16 @@ class RotationPrecheck209Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(in_scope.json().get("change_token"), "范围内可出计划")
         main._plans.clear()
 
-        self.assertEqual(len(self.run_admin_calls), run_before, "范围拒绝不得调用网关")
+        self.assertEqual(
+            len(self.run_admin_calls), run_before + 1, "仅范围内合法预览进入网关计划一次，范围拒绝不得调用网关"
+        )
+        in_scope_gateway_call = self.run_admin_calls[run_before]
+        self.assertIs(in_scope_gateway_call["plan_only"], True, "范围内预览只走网关只读计划")
+        self.assertIn(
+            ("key.set_expiry", "k-rot-team"),
+            [(op.get("op"), op.get("id")) for op in in_scope_gateway_call["doc"].get("ops", [])],
+            "新增网关调用只对应范围内旧密钥的合法预览",
+        )
         self.assertEqual(len(self._write_confirm_events()), events_before)
         self._assert_zero_change(before, audit_before, "范围/不存在拒绝")
 

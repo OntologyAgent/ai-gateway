@@ -72,13 +72,18 @@ export type WriteScope = {
 const EMPTY_WRITE_SCOPE: WriteScope = { adminOrgIds: [], managedTeamIds: [] };
 
 type SelfScopePayload = {
-  organizations?: { organization_id?: string | null; user_role?: string | null; enabled?: boolean | null }[] | null;
-  teams?: { team_id?: string | null; role?: string | null; enabled?: boolean | null }[] | null;
+  organizations?: { organization_id?: string | null; user_role?: string | null; enabled?: boolean | number | null }[] | null;
+  teams?: { team_id?: string | null; role?: string | null; enabled?: boolean | number | null }[] | null;
 } | null | undefined;
 
 type TeamsScopePayload = {
-  teams?: { id?: string | null; enabled?: boolean | null }[] | null;
+  teams?: { id?: string | null; enabled?: boolean | number | null }[] | null;
 } | null | undefined;
+
+/** 嵌套组织/团队 enabled 在真实响应中可能是布尔 true/false 或数值 1/0：只认这两类真值，其他值不算启用。 */
+function enabledFlag(value: unknown): boolean {
+  return value === true || value === 1;
+}
 
 /** 从既有只读接口响应推导逐组织 / 逐团队写范围：任何读取缺失都按空集合失败关闭。 */
 export function deriveWriteScope(
@@ -94,18 +99,18 @@ export function deriveWriteScope(
   const adminOrgIds =
     permissions.role === "org_admin"
       ? self.organizations
-          .filter((org) => org.enabled === true && org.user_role === "org_admin" && Boolean(org.organization_id))
+          .filter((org) => enabledFlag(org.enabled) && org.user_role === "org_admin" && Boolean(org.organization_id))
           .map((org) => String(org.organization_id))
       : [];
   const enabledTeamIds = new Set(
     teamsPayload.teams
-      .filter((team) => team.enabled === true && Boolean(team.id))
+      .filter((team) => enabledFlag(team.enabled) && Boolean(team.id))
       .map((team) => String(team.id)),
   );
   const managedTeamIds = self.teams
     .filter(
       (team) =>
-        team.enabled === true &&
+        enabledFlag(team.enabled) &&
         team.role === "admin" &&
         Boolean(team.team_id) &&
         enabledTeamIds.has(String(team.team_id)),
@@ -143,12 +148,12 @@ function isOrgAdminFor(permissions: Permissions, orgId: string | null | undefine
 
 function isActiveTeamAdmin(
   permissions: Permissions,
-  context: { teamEnabled: boolean; members: { user_id: string; role: string; enabled: boolean }[] },
+  context: { teamEnabled: boolean | number; members: { user_id: string; role: string; enabled: boolean | number }[] },
 ): boolean {
   const accountId = permissions.accountId;
-  if (!accountId || !context.teamEnabled) return false;
+  if (!accountId || !enabledFlag(context.teamEnabled)) return false;
   return context.members.some(
-    (member) => member.user_id === accountId && member.role === "admin" && member.enabled === true,
+    (member) => member.user_id === accountId && member.role === "admin" && enabledFlag(member.enabled),
   );
 }
 
@@ -186,8 +191,8 @@ export function canManageOrgInvites(permissions: Permissions, orgId?: string | n
 export function canManageTeamMembers(
   permissions: Permissions,
   context: {
-    teamEnabled: boolean;
-    members: { user_id: string; role: string; enabled: boolean }[];
+    teamEnabled: boolean | number;
+    members: { user_id: string; role: string; enabled: boolean | number }[];
     teamOrgId?: string | null;
   },
 ): boolean {
@@ -208,8 +213,8 @@ export function canManageTeamMembers(
 export function canManageTeamInvites(
   permissions: Permissions,
   context: {
-    teamEnabled: boolean;
-    members: { user_id: string; role: string; enabled: boolean }[];
+    teamEnabled: boolean | number;
+    members: { user_id: string; role: string; enabled: boolean | number }[];
     teamOrgId?: string | null;
   },
 ): boolean {

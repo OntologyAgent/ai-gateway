@@ -1299,6 +1299,18 @@ def _team_visibility_ok(scope, organization_id: str | None) -> bool:
     return scope_bindings_ok(scope, organization_id)
 
 
+def _visible_user_teams(scope, teams: list[dict], attribution_teams: dict[str, str | None]) -> list[dict]:
+    """用户团队成员关系按可见团队裁剪：团队不存在或所属组织不可见的一律不返回。"""
+    if scope.get("unrestricted"):
+        return teams
+    return [
+        team
+        for team in teams
+        if team["team_id"] in attribution_teams
+        and _team_visibility_ok(scope, attribution_teams[team["team_id"]])
+    ]
+
+
 def _load_user_bundle(main, conn):
     users = [
         dict(row)
@@ -1341,13 +1353,6 @@ def _user_payload(user: dict, orgs: list[dict], teams: list[dict], counts: dict)
 
 def _bound_visible_orgs(scope, orgs: list[dict]) -> list[dict]:
     return [m for m in orgs if scope_bindings_ok(scope, m["organization_id"])]
-
-
-def _bound_visible_teams(scope, teams: list[dict], team_orgs: dict[str, str | None]) -> list[dict]:
-    return [
-        m for m in teams
-        if team_orgs.get(str(m["team_id"])) and scope_bindings_ok(scope, team_orgs.get(str(m["team_id"])))
-    ]
 
 
 def _audit_read_allowed(main, ctx) -> bool:
@@ -1639,14 +1644,11 @@ async def users(
             if (resp := _identity_model_ready(main, conn)) is not None:
                 return resp
             raw_users, memberships, team_members, key_counts = _load_user_bundle(main, conn)
-            team_orgs: dict[str, str | None] = {}
             visible_user_key_counts: dict[str, dict[str, int]] = {}
+            attribution_teams: dict[str, str | None] = {}
             if bounded:
-                team_orgs = {
-                    str(row["id"]): row["organization_id"]
-                    for row in conn.execute("SELECT id, organization_id FROM teams").fetchall()
-                }
                 visible_user_key_counts = _visible_user_key_counts(main, scope, conn)
+                attribution_teams, _ = _attribution_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1672,7 +1674,7 @@ async def users(
             continue
         if bounded:
             orgs = _bound_visible_orgs(scope, all_orgs)
-            teams = _bound_visible_teams(scope, teams, team_orgs)
+        teams = _visible_user_teams(scope, teams, attribution_teams)
         counts = (
             key_counts.get(user["id"], {})
             if scope.get("unrestricted")
@@ -1719,10 +1721,6 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
                 for row in conn.execute("SELECT id, name FROM organizations").fetchall()
             } if "name" in main._optional_columns(conn, "organizations", ("name",)) else {}
             team_names = {row["id"]: row["name"] for row in conn.execute("SELECT id, name FROM teams").fetchall()}
-            team_orgs = {
-                str(row["id"]): row["organization_id"]
-                for row in conn.execute("SELECT id, organization_id FROM teams").fetchall()
-            }
             attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:
             conn.close()
@@ -1733,10 +1731,8 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
     orgs = memberships.get(user_id, [])
     if user is None or not _user_visibility_ok(scope, [m["organization_id"] for m in orgs]):
         return JSONResponse({"error": "user_not_found"}, status_code=404)
-    teams = team_members.get(user_id, [])
-    if not scope.get("unrestricted"):
-        orgs = _bound_visible_orgs(scope, orgs)
-        teams = _bound_visible_teams(scope, teams, team_orgs)
+    orgs = _bound_visible_orgs(scope, orgs)
+    teams = _visible_user_teams(scope, team_members.get(user_id, []), attribution_teams)
     for org in orgs:
         org["organization_name"] = org_names.get(org["organization_id"])
     for team in teams:

@@ -1492,6 +1492,10 @@ fn ac1_boundary_startup_messages_live_in_adapter_and_entry_prints_verbatim() {
 fn ac2_boundary_contract_suite_runs_through_real_assembly_and_entry() {
     let root = repo_root();
     let rel = "gateway/src/identity/store_adapter_contract_285_tests.rs";
+    assert!(
+        is_test_file("store_adapter_contract_285_tests.rs") && rel.ends_with("_tests.rs"),
+        "契约套件路径须保持 *_tests.rs 命名，供 #284 门禁归类为测试套件而非适配器生产代码"
+    );
     let src = read_repo_file(&root, rel);
     for needle in [
         "open_store(",

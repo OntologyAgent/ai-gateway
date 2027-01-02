@@ -6,9 +6,11 @@
 //!   `#[cfg(test)]` 之前）先剔除注释，再按标识符整词匹配：存储驱动/连接/行类型、SQL 关键字
 //!   （忽略大小写）、表名、`identity-schema.sql` 中 8 张身份表的全部列名命中为 0；
 //!   豁免只有通用标识 `id`、语言通用类型名与注释/文档。语义单测不构造库表行类型、不直接碰 SQL。
-//! - AC-2：适配器生产代码（`identity/store*.rs` 的测试模块之前）中身份判定符号、原因字符串、
-//!   语义取值字符串（"internal"/"external"/"disabled"）、`unwrap_or(false)`/`unwrap_or(true)`
-//!   与有效组织推导命中为 0；适配器测试只断言取回结果与结构兼容。
+//! - AC-2：适配器生产代码（`identity/store*.rs` 且文件名不以 `_tests.rs` 结尾，测试模块之前）中
+//!   身份判定符号、原因字符串、语义取值字符串（"internal"/"external"/"disabled"）、
+//!   `unwrap_or(false)`/`unwrap_or(true)` 与有效组织推导命中为 0；适配器测试只断言取回结果与
+//!   结构兼容。`*_tests.rs` 共享契约测试套件（如 #285 的 `store_adapter_contract_285_tests.rs`，
+//!   仅测试编译、需 SQLite 夹具与原因字符串）归 `ContractTest`，不计入适配器生产代码。
 //! - AC-3：端口模块（`identity/port*.rs`）只定义一次逻辑读（`KeyStore` 恰好一个 `fn load`），
 //!   不出现驱动、SQL、表名、列名、打开/探测/结构能力，`StoreUnavailable` 不带字段。
 //!
@@ -16,6 +18,8 @@
 //! - 列名集合从 `aigateway-admin/scripts/identity-schema.sql` 动态读取，不手抄全集；
 //! - 语义模块与适配器文件里的 `#[cfg(test)]` 测试模块必须留在文件末尾（当前布局），
 //!   拆分语义子模块时新增的语义子模块同样按「首个 `#[cfg(test)]` 之前」切分；
+//! - `*_tests.rs` 契约测试套件（如 #285 的 `store_adapter_contract_285_tests.rs`）归 `ContractTest`，
+//!   不参与 AC-1 语义单测与 AC-2 适配器生产扫描；这只是测试文件归类，不豁免任何生产代码；
 //! - 豁免只允许设计列出的 `id` 与语言通用类型；新增豁免或调整规则须先改设计并重新审核。
 //!
 //! 失败消息包含 `文件:行 命中词（类别）`，先列计数再列前 40 条明细。
@@ -179,6 +183,9 @@ enum ModuleKind {
     Port,
     Adapter,
     TestSupport,
+    /// `*_tests.rs` 共享契约测试套件（仅 `#[cfg(test)]` 编译的端到端测试）：需含 SQLite 夹具、
+    /// 表列名与原因字符串，整份不参与语义单测/适配器生产扫描；边界由 #285 门禁守护。
+    ContractTest,
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -617,6 +624,21 @@ fn relative_under_identity(file: &str) -> &str {
     file.strip_prefix("gateway/src/identity/").unwrap_or(file)
 }
 
+/// `*_tests.rs` / `*_tests` 命名：仅测试编译的共享契约测试套件（与 #285 门禁 `is_test_file` 口径一致）。
+fn is_contract_test_suite(rel_under_identity: &str) -> bool {
+    let first = rel_under_identity
+        .split('/')
+        .next()
+        .unwrap_or(rel_under_identity);
+    first.ends_with("_tests.rs") || first.ends_with("_tests")
+}
+
+/// AC-2 适配器生产代码：`store*.rs` 且不是 `*_tests.rs` 契约测试套件。
+fn is_adapter_production(rel_under_identity: &str) -> bool {
+    classify(rel_under_identity) == ModuleKind::Adapter
+        && !is_contract_test_suite(rel_under_identity)
+}
+
 fn classify(rel_under_identity: &str) -> ModuleKind {
     let first = rel_under_identity
         .split('/')
@@ -624,6 +646,11 @@ fn classify(rel_under_identity: &str) -> ModuleKind {
         .unwrap_or(rel_under_identity);
     if first == "port.rs" || first == "port" {
         return ModuleKind::Port;
+    }
+    // 契约测试套件虽可能以 `store` 开头（如 #285 的 `store_adapter_contract_285_tests.rs`），
+    // 仍属测试文件而非适配器生产代码，必须在 Adapter 分支之前判定。
+    if is_contract_test_suite(rel_under_identity) {
+        return ModuleKind::ContractTest;
     }
     if first.starts_with("store") {
         return ModuleKind::Adapter;
@@ -924,7 +951,7 @@ fn ac1_semantic_unit_tests_do_not_use_store_row_types_or_sql() {
                     &forbidden_semantic_test,
                 ));
             }
-            ModuleKind::Port | ModuleKind::Adapter => {}
+            ModuleKind::Port | ModuleKind::Adapter | ModuleKind::ContractTest => {}
         }
     }
     assert_no_hits("AC-1 语义层单测/测试支持", &hits);
@@ -936,7 +963,7 @@ fn ac2_store_adapter_has_no_identity_rules_reasons_or_default_folding() {
     let files = identity_rs_files(&root);
     let adapters: Vec<&(String, PathBuf)> = files
         .iter()
-        .filter(|(file, _)| classify(relative_under_identity(file)) == ModuleKind::Adapter)
+        .filter(|(file, _)| is_adapter_production(relative_under_identity(file)))
         .collect();
     assert!(
         !adapters.is_empty(),
@@ -959,7 +986,7 @@ fn ac2_store_adapter_tests_assert_only_retrieval_and_schema_compatibility() {
     let files = identity_rs_files(&root);
     let mut hits = Vec::new();
     for (rel, path) in &files {
-        if classify(relative_under_identity(rel)) != ModuleKind::Adapter {
+        if !is_adapter_production(relative_under_identity(rel)) {
             continue;
         }
         let src = fs::read_to_string(path).unwrap_or_else(|err| panic!("读取 {rel} 失败：{err}"));
@@ -1088,12 +1115,14 @@ fn gate_scanner_catches_forbidden_identifier_keyword_table_column_and_string() {
 fn gate_scanner_catches_adapter_reason_strings_and_default_folding() {
     let sample = r#"
         fn reason() -> &'static str { "tenant_mismatch" }
+        fn kind() -> &'static str { "internal" }
+        fn state() -> &'static str { "disabled" }
+        fn org() -> bool { effective_org() }
         fn folded(v: Option<bool>) -> bool { v.unwrap_or(false) }
         fn folded_spaced(v: Option<bool>) -> bool { v.unwrap_or( true ) }
     "#;
     let hits: Vec<Hit> = tokens_with_lines(sample)
         .into_iter()
-        .filter(|token| token.in_string)
         .filter_map(|token| {
             forbidden_adapter_prod(&token).map(|category| Hit {
                 file: "synthetic.rs".into(),
@@ -1103,10 +1132,12 @@ fn gate_scanner_catches_adapter_reason_strings_and_default_folding() {
             })
         })
         .collect();
-    assert!(
-        hits.iter().any(|hit| hit.token == "tenant_mismatch"),
-        "未命中原因字符串：{hits:?}"
-    );
+    for expected in ["tenant_mismatch", "internal", "disabled", "effective_org"] {
+        assert!(
+            hits.iter().any(|hit| hit.token == expected),
+            "未命中 {expected}：{hits:?}"
+        );
+    }
     assert_eq!(
         unwrap_or_const_hits("synthetic.rs", sample, 0..sample.len(), "false").len(),
         1
@@ -1124,6 +1155,70 @@ fn gate_scanner_catches_adapter_reason_strings_and_default_folding() {
         .filter(|token| token.in_string)
         .collect();
     assert!(hidden_hits.is_empty());
+}
+
+#[test]
+fn gate_classify_splits_contract_suite_from_adapter_production() {
+    assert_eq!(
+        classify("store_adapter_contract_285_tests.rs"),
+        ModuleKind::ContractTest
+    );
+    assert!(is_contract_test_suite(
+        "store_adapter_contract_285_tests.rs"
+    ));
+    assert!(!is_adapter_production(
+        "store_adapter_contract_285_tests.rs"
+    ));
+    // 真实适配器生产代码仍归 Adapter 并被 AC-2 生产扫描覆盖。
+    assert_eq!(classify("store_sqlite.rs"), ModuleKind::Adapter);
+    assert_eq!(classify("store_redis.rs"), ModuleKind::Adapter);
+    assert!(!is_contract_test_suite("store_sqlite.rs"));
+    assert!(is_adapter_production("store_sqlite.rs"));
+    assert_eq!(classify("port.rs"), ModuleKind::Port);
+    assert_eq!(classify("test_support.rs"), ModuleKind::TestSupport);
+    assert_eq!(classify("tests_284.rs"), ModuleKind::TestSupport);
+    assert_eq!(classify("mod.rs"), ModuleKind::Semantic);
+
+    let root = repo_root();
+    let files: BTreeSet<String> = identity_rs_files(&root)
+        .into_iter()
+        .map(|(rel, _)| rel)
+        .collect();
+    let contract_suite = format!("{IDENTITY_DIR}/store_adapter_contract_285_tests.rs");
+    assert!(
+        files.contains(&contract_suite),
+        "身份目录应存在 #285 契约测试套件 {contract_suite}"
+    );
+    assert_eq!(
+        classify(relative_under_identity(&contract_suite)),
+        ModuleKind::ContractTest
+    );
+    let adapter_rel = format!("{IDENTITY_DIR}/store_sqlite.rs");
+    let adapter_src = fs::read_to_string(root.join(&adapter_rel))
+        .unwrap_or_else(|err| panic!("读取 {adapter_rel} 失败：{err}"));
+    let cfg_test = cfg_test_offset(&adapter_src)
+        .expect("store_sqlite.rs 应保留末尾 #[cfg(test)] 测试模块用于切分生产段");
+    assert!(cfg_test > 0, "适配器生产段应非空");
+
+    // 适配器生产段（首个 `#[cfg(test)]` 之前）新加原因字符串或默认折叠仍会被 AC-2 命中。
+    let mutated = format!(
+        "{}\nconst _MUTATED_REASON: &str = \"tenant_mismatch\";\nfn _folded(v: Option<bool>) -> bool {{ v.unwrap_or(false) }}\n",
+        &adapter_src[..cfg_test]
+    );
+    let hits = scan_range(
+        &adapter_rel,
+        &mutated,
+        0..mutated.len(),
+        &forbidden_adapter_prod,
+    );
+    assert!(
+        hits.iter().any(|hit| hit.token == "tenant_mismatch"),
+        "适配器生产段新增原因字符串应被 AC-2 扫描命中：{hits:?}"
+    );
+    assert!(
+        !unwrap_or_const_hits(&adapter_rel, &mutated, 0..mutated.len(), "false").is_empty(),
+        "适配器生产段新增 unwrap_or(false) 应被 AC-2 扫描命中"
+    );
 }
 
 #[test]

@@ -1877,7 +1877,7 @@ class AuthStore:
 
     def accept_invite(self, token: Any, new_password: Any) -> dict[str, Any]:
         if not isinstance(token, str) or not token:
-            raise AuthError("invite_invalid", 400, "邀请链接无效。")
+            raise AuthError("invite_invalid", 400, "邀请链接无效，或账号/目标组织与团队已停用。")
         validate_password_policy(new_password)
         password_hash = hash_password(new_password)
         now = self.now()
@@ -1890,15 +1890,15 @@ class AuthStore:
                 (token_hash,),
             ).fetchone()
             if row is None:
-                raise AuthError("invite_invalid", 400, "邀请链接无效。")
+                raise AuthError("invite_invalid", 400, "邀请链接无效，或账号/目标组织与团队已停用。")
             if row["consumed_at"] is not None:
                 raise AuthError("invite_used", 400, "邀请链接已使用。")
             if row["revoked_at"] is not None:
-                raise AuthError("invite_invalid", 400, "邀请链接无效。")
+                raise AuthError("invite_invalid", 400, "邀请链接无效，或账号/目标组织与团队已停用。")
             if row["expires_at"] <= now:
                 raise AuthError("invite_expired", 400, "邀请链接已过期。")
             if row["status"] not in ("invited", "disabled"):
-                raise AuthError("invite_invalid", 400, "邀请链接无效。")
+                raise AuthError("invite_invalid", 400, "邀请链接无效，或账号/目标组织与团队已停用。")
             updated = conn.execute(
                 "UPDATE admin_invitations SET consumed_at=?, updated_at=? "
                 "WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?",

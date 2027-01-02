@@ -10,7 +10,9 @@
 //!
 //! 只读：一律只读连接打开，不建文件、不写库。
 
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -34,29 +36,26 @@ pub struct TableColumns {
     pub columns: Vec<String>,
 }
 
-/// 密钥表上四个**可选**列的探测结果：每列在不在。
+/// 启动能力快照：由存储适配器按自身结构生成的不透明键值对象。
 ///
-/// 由存储适配器在启动时逐列探测（`identity::store_sqlite`），装配点放进应用状态，
-/// `GET /admin/schema` 密钥库那一份原样报出。JSON 里键就是列名。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct OptionalColumns {
-    pub default_project_id: bool,
-    pub default_application_id: bool,
-    pub default_tool_id: bool,
-    /// 到期列在不在。不在 = 老库，数据面完全不判到期。
-    pub expires_at: bool,
-    /// 密钥可用模型列（M4.7）在不在。不在 = 不限制模型可见性。
-    pub allowed_models: bool,
-    /// 密钥封禁列在不在。不在 = 不判封禁（老库兼容）。
-    pub blocked: bool,
-    /// teams.models / projects.models 列在不在（模型可见性约束；不进 gateway_sees 对外 JSON）。
-    #[serde(skip)]
-    pub team_models: bool,
-    #[serde(skip)]
-    pub project_models: bool,
-    /// organizations.models 列在不在（组织级模型可见性上限）。
-    #[serde(skip)]
-    pub org_models: bool,
+/// 装配点、应用状态与管理面只透传，不解释里面有哪些键；序列化结果就是适配器给出的
+/// JSON 值（当前存储为密钥表可选列各在不在，字段名与既有 `gateway_sees` 一致）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct CapabilitySnapshot(serde_json::Value);
+
+impl CapabilitySnapshot {
+    pub fn new(value: serde_json::Value) -> Self {
+        Self(value)
+    }
+}
+
+/// 结构报告的异步结果；与端口一致用 boxed future，不引入 `async-trait`。
+pub type SchemaFuture<'a> = Pin<Box<dyn Future<Output = StoreSchema> + Send + 'a>>;
+
+/// 结构报告来源：由存储适配器提供，管理面只调用取报告，不解释存储细节。
+pub trait SchemaSource: Send + Sync {
+    fn inspect<'a>(&'a self) -> SchemaFuture<'a>;
 }
 
 /// 一个库的结构报告。
@@ -83,13 +82,13 @@ pub struct StoreSchema {
     /// 最近一次迁移时间：取 \`schema_migrations\` 表里版本号最大的一行的 \`applied_at\`；没有记录表时为 \`None\`。
     /// 最近一行是建库初始化标记（`INITIAL_SCHEMA_MARKER`）或时间为空时为 \`None\`。
     pub last_migration_at: Option<String>,
-    /// 网关**启动时**在密钥库上看到的可选列（[`OptionalColumns`]）。
+    /// 网关**启动时**在密钥库上看到的可选列（[`CapabilitySnapshot`]，由适配器生成的 JSON 对象）。
     ///
     /// 只有密钥库那一份有值，而且只来自装配点：启动时探的那一次是唯一来源，
     /// 之后手工加的列要重启网关才认。登记库那一份、写前校验临时查出来的那一份
     /// 都是 `None`，序列化时不出现这一项。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub gateway_sees: Option<OptionalColumns>,
+    pub gateway_sees: Option<CapabilitySnapshot>,
 }
 
 impl StoreSchema {
@@ -444,10 +443,14 @@ mod tests {
             .is_none());
 
         let filled = serde_json::to_value(StoreSchema {
-            gateway_sees: Some(OptionalColumns {
-                expires_at: true,
-                ..OptionalColumns::default()
-            }),
+            gateway_sees: Some(CapabilitySnapshot::new(serde_json::json!({
+                "default_project_id": false,
+                "default_application_id": false,
+                "default_tool_id": false,
+                "expires_at": true,
+                "allowed_models": false,
+                "blocked": false,
+            }))),
             ..probed
         })
         .expect("serialize");

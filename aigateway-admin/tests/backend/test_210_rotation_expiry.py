@@ -908,14 +908,50 @@ class RotationExpiry210Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(PLAINTEXT_SENTINEL, changes.text)
 
     async def test_ac1_invalid_old_ownership_rejects_preview_and_apply_with_zero_change(self):
-        cases = [
-            ("k-user-off", "用户 u-off 已停用"),
-            ("k-team-missing", "团队 tm-missing 不存在"),
-            ("k-project-cross", "项目 p-other 不属于团队 tm-on"),
+        # #209 同步：旧密钥归属链失效（状态非 active）的直接提交由共用轮换前置在计划/应用阶段拒绝，
+        # 422 change_document_rejected 逐字原因与对话预填一致、不调用网关、零变化；默认应用/工具
+        # 停用不改变旧密钥状态，仍由网关校验按既有 200 报告拒绝。
+        precheck_cases = [
+            ("k-user-off", "这把密钥当前状态为「用户已停用」，不能轮换"),
+            ("k-team-missing", "这把密钥当前状态为「团队缺失」，不能轮换"),
+            ("k-project-cross", "这把密钥当前状态为「项目与团队不一致」，不能轮换"),
+        ]
+        for key_id, expected_reason in precheck_cases:
+            with self.subTest(key_id=key_id):
+                before = self._state()
+                old = before[key_id]
+                proposed = chat_write.propose("key_rotate", {"id": key_id})
+                self.assertFalse(proposed.get("ok"), proposed)
+                self.assertEqual(proposed.get("error"), expected_reason, "前置拒绝文案与对话预填一字不差")
+                ops = self._rotation_ops(old)
+                calls_before = len(self.run_admin_calls)
+                plan = await self._plan(ops, reason="AC-1 旧归属失效 " + key_id)
+                self.assertEqual(plan.status_code, 422, plan.text)
+                body = plan.json()
+                self.assertEqual(
+                    body,
+                    {
+                        "error": "change_document_rejected",
+                        "detail": expected_reason,
+                        "exit_code": 2,
+                    },
+                    "旧密钥归属链失效由共用轮换前置在计划阶段拒绝",
+                )
+                self.assertIsNone(body.get("change_token"), "被拒计划不得签发确认令牌")
+                self.assertEqual(main._plans, {})
+                self.assertEqual(self._state(), before, "被拒不得落库（无新密钥、旧到期不改）")
+                self.assertEqual(len(self.run_admin_calls), calls_before, "前置拒绝不得调用网关")
+                denied = await self._apply("forged-change-token-210")
+                self.assertEqual(denied.status_code, 422)
+                self.assertEqual(denied.json()["error"], "change_token_invalid")
+                self.assertEqual(self._state(), before, "直接提交被拒零变化")
+                self.assertNotIn(PLAINTEXT_SENTINEL, plan.text)
+
+        gateway_cases = [
             ("k-app-off", "默认应用 app-off 已停用"),
             ("k-tool-off", "默认工具 tool-off 已停用"),
         ]
-        for key_id, expected_reason in cases:
+        for key_id, expected_reason in gateway_cases:
             with self.subTest(key_id=key_id):
                 before = self._state()
                 old = before[key_id]
@@ -937,7 +973,7 @@ class RotationExpiry210Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self._state(), before, "直接提交被拒零变化")
                 self.assertNotIn(PLAINTEXT_SENTINEL, plan.text)
 
-        # 预览通过后旧归属失效：应用时事务内重查拒绝，整单零变化（旧到期不改、无新密钥）
+        # 预览通过后旧归属失效：应用阶段前置重查拒绝，整单零变化（旧到期不改、无新密钥）
         with self.subTest(case="apply_recheck"):
             before = self._state()
             old = before["k-team-proj"]
@@ -953,14 +989,22 @@ class RotationExpiry210Tests(unittest.IsolatedAsyncioTestCase):
             conn.commit()
             conn.close()
             state_before_apply = self._state()
+            calls_before_apply = len(self.run_admin_calls)
             applied = await self._apply(token, issued.json()["reauth_token"])
             self.assertEqual(applied.status_code, 422, applied.text)
             applied_body = applied.json()
-            self.assertEqual(applied_body["exit_code"], 2)
-            self.assertIs(applied_body["report"]["ok"], False)
-            self.assertIn("用户 u-on 已停用", "；".join(applied_body["report"].get("errors", [])))
+            self.assertEqual(
+                applied_body,
+                {
+                    "error": "change_document_rejected",
+                    "detail": "这把密钥当前状态为「用户已停用」，不能轮换",
+                    "exit_code": 2,
+                },
+                "应用阶段前置重查旧密钥状态拒绝，整单不生效",
+            )
             self.assertNotIn("secret", applied_body)
             self.assertNotIn(PLAINTEXT_SENTINEL, applied.text)
+            self.assertEqual(len(self.run_admin_calls), calls_before_apply, "前置拒绝不得调用网关应用")
             self.assertEqual(self._state(), state_before_apply, "应用拒绝整单零变化")
             self.assertEqual(self._state()["k-team-proj"]["expires_at"], old["expires_at"], "旧到期不被改")
 

@@ -372,3 +372,196 @@ test("G5 对话轮换对坏原到期失败关闭，缺必备字段保持既有�
     assert.match(outcome.text, /轮换参数不完整|宽限期|编号|归属/, outcome.text);
   }
 });
+
+test("AC-1 keyRotation.ts 边界补充：空白/尾零/超限微增/舍入边界/时区等价与整秒边界", () => {
+  // 既有用例未覆盖的解析与取整边界（不写死绝对日期，全部相对当前时钟构造）。
+  for (const [raw, hours] of [
+    [" 72 ", 72],
+    ["\t12.5\n", 12.5],
+    ["8760.0", 8760],
+    [8760, 8760],
+  ]) {
+    const parsed = keyRotation.parseGraceHours(raw);
+    assert.equal(parsed.ok, true, `合法宽限期应通过（含空白/尾零）：${JSON.stringify(raw)}`);
+    assert.equal(parsed.hours, hours, `小时值应等于 ${hours}`);
+  }
+  for (const raw of ["8760.0001", "1e4", "-0.5", "  ", "\t"]) {
+    const parsed = keyRotation.parseGraceHours(raw);
+    assert.equal(parsed.ok, false, `越界或空白宽限期必须拒绝：${JSON.stringify(raw)}`);
+    assert.ok(parsed.error.length > 0, "拒绝要给出中文原因");
+  }
+
+  // 毫秒换算按 Math.round：不足 2.5 毫秒向下取整、超过 2.5 毫秒向上取整。
+  for (const [hours, expected] of [
+    [2.4 / 3_600_000, 2],
+    [2.6 / 3_600_000, 3],
+    [0.4 / 3_600_000, 0],
+  ]) {
+    assert.equal(keyRotation.graceMsFromHours(hours), expected, `${hours} 小时舍入边界`);
+    assert.equal(keyRotation.graceMsFromHours(hours), Math.round(hours * 3_600_000));
+  }
+
+  const fn = keyRotation.computeGraceDeadline;
+  const sec = Math.floor(Date.now() / 1000) * 1000;
+  const nowMs = sec + 750;
+
+  // 带 +08:00 偏移的原到期与同一时刻的 Z 写法等价；时间两侧空白先裁剪。
+  const oldMs = sec + 3_600_000;
+  const oldZ = secZ(oldMs);
+  const oldPlus8 = utcZ(oldMs + 8 * 3_600_000).replace("Z", "+08:00");
+  const viaZ = fn({ oldExpiresAt: oldZ, graceHours: 72, nowMs });
+  const viaOffset = fn({ oldExpiresAt: "  " + oldPlus8 + "  ", graceHours: 72, nowMs });
+  assert.equal(viaZ.ok, true);
+  assert.equal(viaOffset.ok, true, JSON.stringify(viaOffset));
+  assert.equal(viaOffset.until, viaZ.until, "+08:00 原到期与同一时刻 Z 写法产出相同截止");
+  assert.equal(viaOffset.oldExpiresEarlier, true);
+
+  // 空白原到期等同永不过期（取现在+宽限期），不按坏时间拒绝。
+  const blankOld = fn({ oldExpiresAt: "   ", graceHours: 72, nowMs });
+  assert.equal(blankOld.ok, true, JSON.stringify(blankOld));
+  assert.equal(blankOld.until, secZ(nowMs + 72 * 3_600_000));
+
+  // 当前时刻恰为整秒：原到期同秒取整后不晚于当前整秒 → 拒绝；下一整秒允许。
+  const onSecond = fn({ oldExpiresAt: utcZ(sec), graceHours: 72, nowMs: sec });
+  assert.equal(onSecond.ok, false, "原到期与当前同整秒必须拒绝");
+  assert.equal(onSecond.until, null);
+  const nextSecond = fn({ oldExpiresAt: utcZ(sec + 1000), graceHours: 72, nowMs: sec });
+  assert.equal(nextSecond.ok, true, "下一整秒允许");
+  assert.equal(nextSecond.until, utcZ(sec + 1000));
+
+  // 极短宽限期：毫秒取整为 0 时截止不晚于当前整秒 → 拒绝；取整为 1 毫秒跨到下一秒 → 允许。
+  const nearSecondEnd = sec + 999;
+  const zeroMs = fn({ oldExpiresAt: "", graceHours: 1e-9, nowMs: nearSecondEnd });
+  assert.equal(zeroMs.ok, false, "宽限期取整为 0 毫秒应拒绝");
+  assert.equal(zeroMs.until, null);
+  const oneMs = fn({ oldExpiresAt: "", graceHours: 1 / 3_600_000, nowMs: nearSecondEnd });
+  assert.equal(keyRotation.graceMsFromHours(1 / 3_600_000), 1, "1 毫秒宽限期按 1 毫秒计");
+  assert.equal(oneMs.ok, true, "取整为 1 毫秒且跨到下一秒整秒允许");
+  assert.equal(oneMs.until, secZ(sec + 1000));
+});
+
+test("AC-1 对话轮换自定义参数进入 key.create、主体隐藏继承旧密钥且新到期校验；页面可改范围保持现状", async () => {
+  const sec = Math.floor(Date.now() / 1000) * 1000;
+  const nowMs = sec + 750;
+  const originalNow = Date.now;
+  Date.now = () => nowMs;
+  try {
+    const oldExpires = utcZ(sec + 30 * 86_400_000);
+    const newExpires = utcZ(sec + 45 * 86_400_000);
+    const defaults = {
+      id: "k-active",
+      user_id: "u-on",
+      team_id: "tm-on",
+      organization_id: "o-on",
+      agent_id: "",
+      service_account: "0",
+      old_expires_at: oldExpires,
+    };
+    const outcome = await buildChatFormOutcome(
+      "plan_key_rotate",
+      {
+        target: "agw-act…（k-active）",
+        grace_hours: "12.5",
+        project_id: "p-rot",
+        application_id: "app-rot",
+        tool_id: "tool-rot",
+        note: "指定备注",
+        new_expires_at: newExpires,
+        // 隐藏继承字段不接受表单值覆盖，只认旧密钥 defaults。
+        user_id: "u-evil",
+        team_id: "tm-evil",
+        organization_id: "org-evil",
+        old_expires_at: utcZ(sec + 1000),
+      },
+      defaults,
+      deps
+    );
+    assert.equal(outcome.type, "pending", JSON.stringify(outcome));
+    assert.equal(outcome.ops.length, 2, "对话轮换恰含两条操作");
+    const create = outcome.ops[0];
+    assert.equal(create.op, "key.create");
+    assert.equal(create.user_id, "u-on", "主体用户隐藏继承旧密钥");
+    assert.equal(create.team_id, "tm-on", "主体团队隐藏继承旧密钥");
+    assert.equal(create.organization_id, "o-on", "主体组织隐藏继承旧密钥");
+    assert.equal("agent_id" in create, false, "空 Agent 不写入创建操作");
+    assert.equal("service_account" in create, false, "非服务账号不写入创建操作");
+    assert.equal(create.project_id, "p-rot", "新密钥项目取表单值（须同团队由网关校验）");
+    assert.equal(create.application_id, "app-rot");
+    assert.equal(create.tool_id, "tool-rot");
+    assert.equal(create.note, "指定备注");
+    assert.equal(create.expires_at, newExpires, "新密钥到期取表单值");
+    const expiry = outcome.ops[1];
+    assert.equal(expiry.op, "key.set_expiry");
+    assert.equal(expiry.id, "k-active");
+    assert.equal(expiry.expires_at, secZ(nowMs + 12.5 * 3_600_000), "旧密钥到期按共享函数计算");
+    assert.equal(outcome.title, "对话表单：轮换密钥 agw-act…（k-active）");
+
+    // 新到期必须晚于当前时刻；留空表示永不过期（不写入 expires_at）。
+    for (const bad of [utcZ(sec - 1000), "not-a-time"]) {
+      const rejected = await buildChatFormOutcome(
+        "plan_key_rotate",
+        { grace_hours: "72", new_expires_at: bad },
+        defaults,
+        deps
+      );
+      assert.equal(rejected.type, "notice", `坏新到期必须拒绝：${bad}`);
+      assert.match(rejected.text, /新密钥到期时间要晚于当前时刻/);
+    }
+    const noExpiry = await buildChatFormOutcome(
+      "plan_key_rotate",
+      { grace_hours: "72", new_expires_at: "" },
+      defaults,
+      deps
+    );
+    assert.equal(noExpiry.type, "pending", JSON.stringify(noExpiry));
+    assert.equal("expires_at" in noExpiry.ops[0], false, "新到期留空不写 expires_at（永不过期）");
+
+    // Agent 与服务账号主体隐藏继承；宽限期上限 8760 仍按共享函数计到当前+8760 小时。
+    const agentOutcome = await buildChatFormOutcome(
+      "plan_key_rotate",
+      { grace_hours: "8760" },
+      {
+        id: "k-agent",
+        user_id: "",
+        team_id: "",
+        organization_id: "o-on",
+        agent_id: "a-on",
+        service_account: "0",
+        old_expires_at: "",
+      },
+      deps
+    );
+    assert.equal(agentOutcome.type, "pending", JSON.stringify(agentOutcome));
+    assert.equal(agentOutcome.ops[0].agent_id, "a-on");
+    assert.equal(agentOutcome.ops[1].expires_at, secZ(nowMs + 8760 * 3_600_000));
+    const saOutcome = await buildChatFormOutcome(
+      "plan_key_rotate",
+      { grace_hours: "72" },
+      {
+        id: "k-sa",
+        user_id: "",
+        team_id: "tm-on",
+        organization_id: "o-on",
+        agent_id: "",
+        service_account: "1",
+        old_expires_at: "",
+      },
+      deps
+    );
+    assert.equal(saOutcome.type, "pending", JSON.stringify(saOutcome));
+    assert.equal(saOutcome.ops[0].service_account, true, "服务账号隐藏继承");
+    assert.equal("user_id" in saOutcome.ops[0], false);
+  } finally {
+    Date.now = originalNow;
+  }
+
+  // 页面轮换只改宽限期/备注/新到期；项目/应用/工具与主体继承旧密钥不可改。
+  const sheet = readSource("components/app/KeyRotateSheet.tsx");
+  const fieldIds = [...sheet.matchAll(/<FormField\s+id="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(fieldIds, ["rotate-grace", "rotate-note", "rotate-expires"], "页面轮换可改范围保持现状");
+  assert.doesNotMatch(sheet, /id="rotate-project"|id="rotate-application"|id="rotate-tool"/, "页面不得提供项目/应用/工具可改输入");
+  assert.match(sheet, /project_id:\s*keyRow\.project_id\s*\?\?\s*keyRow\.default_project_id/, "页面继承默认项目");
+  assert.match(sheet, /application_id:\s*keyRow\.default_application_id/, "页面继承默认应用");
+  assert.match(sheet, /tool_id:\s*keyRow\.default_tool_id/, "页面继承默认工具");
+  assert.match(sheet, /service_account:\s*keyRow\.is_service_account\s*===\s*true/, "页面继承服务账号主体");
+});

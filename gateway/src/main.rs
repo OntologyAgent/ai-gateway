@@ -58,9 +58,8 @@ use tokio::net::TcpListener;
 use tracing::info;
 
 use app::AppState;
-use config::{Config, KeysStoreConfig};
-use identity::store_sqlite::SqliteKeyResolver;
-use identity::VirtualKeyResolver;
+use config::Config;
+use identity::adapter::{open_store, OpenedStore, StoreSelection};
 
 #[tokio::main]
 async fn main() {
@@ -97,28 +96,16 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    // 主题1：按存储类型装配解析器。语义层只拿到 `Arc<dyn VirtualKeyResolver>`，不知道下面是什么存储。
-    let mut key_columns = None;
-    let identity: Option<Arc<dyn VirtualKeyResolver>> = match cfg.keys_store.as_ref() {
-        Some(KeysStoreConfig::Sqlite { path }) => match SqliteKeyResolver::open(path).await {
-            // 可选列的探测结果趁解析器还是具体类型时接住：一进 `dyn` 就没人看得到它探到了什么。
-            Ok((resolver, columns)) => {
-                key_columns = Some(columns);
-                Some(Arc::new(resolver))
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(2);
-            }
-        },
-        Some(KeysStoreConfig::Redis) => {
-            // 接缝：本版本没有 Redis 适配器。明确失败，不静默回退到静态 token。
-            eprintln!("GATEWAY_KEYS_STORE=redis is not implemented in this version");
+    // 主题1：唯一装配接线按配置选择存储适配器并打开；语义层只拿到解析器抽象。
+    let selection = StoreSelection::from_config(cfg.keys_store.as_ref());
+    let opened = match open_store(selection).await {
+        Ok(opened) => opened,
+        Err(e) => {
+            eprintln!("{e}");
             std::process::exit(2);
         }
-        None => None,
     };
-    if let Err(e) = serve(cfg, client, identity, key_columns).await {
+    if let Err(e) = serve(cfg, client, opened).await {
         eprintln!("serve failed: {e}");
         std::process::exit(1);
     }
@@ -129,8 +116,7 @@ async fn main() {
 pub async fn serve(
     cfg: Arc<Config>,
     client: reqwest::Client,
-    identity: Option<Arc<dyn VirtualKeyResolver>>,
-    key_columns: Option<crate::schema::OptionalColumns>,
+    opened: Option<OpenedStore>,
 ) -> io::Result<()> {
     let addr = cfg.listen_addr;
     let listener = TcpListener::bind(addr)
@@ -295,6 +281,14 @@ pub async fn serve(
             std::process::exit(2);
         }
     };
+    let (identity, key_capabilities, schema_source) = match opened {
+        Some(opened) => (
+            Some(std::sync::Arc::clone(&opened.resolver)),
+            opened.capabilities,
+            opened.schema,
+        ),
+        None => (None, None, None),
+    };
     let state = AppState {
         circuits: std::sync::Arc::new(crate::circuit::CircuitBreakers::new(circuit_initial)),
         mcp_circuits: std::sync::Arc::new(crate::circuit::CircuitBreakers::new(
@@ -304,7 +298,8 @@ pub async fn serve(
         cfg,
         client,
         identity,
-        key_columns,
+        key_capabilities,
+        schema_source,
         usage,
         usage_day_offset,
         usage_write,

@@ -17,7 +17,7 @@ import {
   identityErrorText,
   type AgentDetailPayload,
 } from "@/lib/identity";
-import { agentAvailableKeyCount, agentKeyStatusText, fetchKeys, type VirtualKey } from "@/lib/keys";
+import { agentAvailableKeyCount, fetchKeys, keyStatusText, keyStatusTone, type VirtualKey } from "@/lib/keys";
 import { useCan } from "@/lib/permissions";
 import { formatMicrosAmount } from "@/lib/money";
 
@@ -130,8 +130,8 @@ export function AgentDetail() {
                   <TableCell className="px-4.5 py-2 font-mono text-[length:var(--text-table)]">{key.id}</TableCell>
                   <TableCell className="py-2 text-[length:var(--text-table)] text-muted-foreground">{key.team_id ?? "—"} / {key.project_id ?? "—"}</TableCell>
                   <TableCell>
-                    <StatusBadge tone={key.enabled && agent.enabled && !agent.kill_switch && key.status === "active" ? "ok" : "off"}>
-                      {agentKeyStatusText(key, agent)}
+                    <StatusBadge tone={keyStatusTone[key.status] ?? "off"}>
+                      {keyStatusText(key.status)}
                     </StatusBadge>
                   </TableCell>
                 </TableRow>

@@ -404,10 +404,11 @@ class UserDirectoryAndDetailApiTests(UserDirectoryBase):
             self.assertEqual(
                 set(item),
                 {"id", "subject_id", "enabled", "organization_id", "team_id",
-                 "project_id", "agent_id", "is_service_account"},
+                 "project_id", "agent_id", "is_service_account", "status"},
             )
             self.assertIsInstance(item["enabled"], bool)
             self.assertIsInstance(item["is_service_account"], bool)
+            self.assertEqual(item["status"], "active" if item["enabled"] else "revoked")
         self.assertTrue(keys["k-a1"]["enabled"])
         self.assertFalse(keys["k-a2"]["enabled"])
         self.assertEqual(keys["k-a1"]["organization_id"], "org-a")

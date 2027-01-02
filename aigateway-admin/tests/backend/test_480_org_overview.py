@@ -643,13 +643,13 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         a, b, c = rows["org-a"], rows["org-b"], rows["org-c"]
         self.assertEqual(
             (a["subject_count"], a["key_count"], a["enabled_key_count"], a["team_count"], a["project_count"]),
-            (2, 7, 5, 2, 2),
-            "成员数含停用成员关系；密钥合计含停用/到期/封禁/团队继承；启用中含封禁与停用主体、不含停用/到期",
+            (2, 7, 2, 2, 2),
+            "成员数含停用成员关系；密钥合计含停用/到期/封禁/团队继承；#250 启用中只数 status==active（k-a、k-a-team）",
         )
         self.assertEqual(
             (a["subject_count"], a["key_count"], a["enabled_key_count"], a["team_count"], a["project_count"]),
-            (2, 7, 5, 2, 2),
-            "成员数含停用成员关系；密钥合计含停用/到期/封禁/团队继承；启用中含封禁与停用主体、不含停用/到期",
+            (2, 7, 2, 2, 2),
+            "成员数含停用成员关系；密钥合计含停用/到期/封禁/团队继承；#250 启用中只数 status==active（k-a、k-a-team）",
         )
         self.assertEqual(
             (b["subject_count"], b["key_count"], b["enabled_key_count"], b["team_count"], b["project_count"]),
@@ -713,7 +713,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             self.assertEqual(chat_row["project_count"], page_row["project_count"], org_id)
             self.assertEqual(chat_row["usage"], page_row["usage"], org_id)
             self._assert_quota_matches(chat_row["quota"], page_row["quota"], org_id)
-        self.assertEqual(crow["org-a"]["keys_enabled"], 5, "对话 keys_enabled 对齐页面启用中公式（含封禁/停用主体）")
+        self.assertEqual(crow["org-a"]["keys_enabled"], 2, "对话 keys_enabled 对齐页面启用中公式（#250 只数 active：k-a、k-a-team）")
         self.assertEqual(crow["org-c"]["quota"]["status"], "not_configured")
         for item in crow.values():
             self.assertNotIn("contact_name", item)
@@ -726,9 +726,10 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         a = rows["org-a"]
         self.assertEqual(a["key_count"], 7)
         self.assertEqual(
-            a["enabled_key_count"], 5,
-            "启用中=密钥启用且组织启用且未过期：k-a-blocked（封禁）与 k-a-suboff（主体停用）计入；"
-            "k-a-off（密钥停用）与 k-a-expired（到期）不计入",
+            a["enabled_key_count"], 2,
+            "#250：启用中=可见密钥中 status==active（k-a、k-a-team）；"
+            "k-a-blocked（封禁）、k-a-suboff（主体停用）、k-a-off（吊销）、k-a-expired（到期）、"
+            "k-a-poff（项目停用）均不计入",
         )
         # 组织停用：合计不变，启用中为 0
         conn = sqlite3.connect(self.keys)
@@ -1329,7 +1330,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         summary = body["summary"]
         self.assertEqual(
             summary,
-            {"subject_count": 2, "key_count": 7, "enabled_key_count": 5, "team_count": 2, "project_count": 2},
+            {"subject_count": 2, "key_count": 7, "enabled_key_count": 2, "team_count": 2, "project_count": 2},
         )
         self.assertEqual(summary["subject_count"], len(body["members"]))
         self.assertEqual(summary["team_count"], len(body["teams"]))
@@ -1566,9 +1567,10 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         self.add_membership(disabled_bind, "org-a", "org_admin", enabled=0)
 
         cases = [
-            ("org_admin", admin_a, "external", 7, 5, 2, 2),
-            ("org_member", member_a, "external", 6, 4, 2, 2),
-            ("internal_member", internal_member_id, "internal", 7, 5, 2, 2),
+            # #250：启用中只数 status==active（k-a、k-a-team），不再按 enabled 布尔近似
+            ("org_admin", admin_a, "external", 7, 2, 2, 2),
+            ("org_member", member_a, "external", 6, 2, 2, 2),
+            ("internal_member", internal_member_id, "internal", 7, 2, 2, 2),
         ]
         for role, account_id, kind, expected_keys, expected_enabled, expected_teams, expected_projects in cases:
             self.use_account(account_id, kind)
@@ -1708,7 +1710,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         self.assertEqual(
             member_own["summary"],
             {"subject_count": self._org_membership_count("org-a"), "key_count": 6,
-             "enabled_key_count": 4, "team_count": 2, "project_count": 2},
+             "enabled_key_count": 2, "team_count": 2, "project_count": 2},
         )
         self.assertEqual({k["id"] for k in member_own["keys"]},
                          {"k-a", "k-a-off", "k-a-expired", "k-a-blocked", "k-a-suboff", "k-a-team"})
@@ -1893,7 +1895,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         self.assertEqual(set(mrows), {"org-a"})
         self.assertEqual(mrows["org-a"]["subject_count"], self._org_membership_count("org-a"))
         self.assertEqual(mrows["org-a"]["key_count"], 6, "k-a-poff 在项目范围外，不泄露其存在与计数")
-        self.assertEqual(mrows["org-a"]["enabled_key_count"], 4)
+        self.assertEqual(mrows["org-a"]["enabled_key_count"], 2)
         self.assertEqual(mrows["org-a"]["team_count"], 2)
         self.assertEqual(mrows["org-a"]["project_count"], 2)
         self.assertEqual(mrows["org-a"]["usage"], baseline["org-a"]["usage"])
@@ -1907,7 +1909,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         self.assertEqual(
             body["summary"],
             {"subject_count": self._org_membership_count("org-a"), "key_count": 6,
-             "enabled_key_count": 4, "team_count": 2, "project_count": 2},
+             "enabled_key_count": 2, "team_count": 2, "project_count": 2},
         )
         self.assertEqual(body["summary"]["key_count"], len(body["keys"]))
         self.assertEqual(body["summary"]["team_count"], len(body["teams"]))
@@ -1937,7 +1939,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         irows = {r["id"]: r for r in (await self.client.get("/api/organizations")).json()["organizations"]}
         self.assertEqual(set(irows), {"org-a"})
         self.assertEqual(irows["org-a"]["key_count"], 7)
-        self.assertEqual(irows["org-a"]["enabled_key_count"], 5)
+        self.assertEqual(irows["org-a"]["enabled_key_count"], 2)
 
         # 绑定 org-b 管理员：只看 org-b
         admin_b = self._bind(self._new_external_account("scope-admin-b-480"), "org-b", "org_admin")
@@ -2123,7 +2125,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             {
                 "subject_count": self._org_membership_count("org-b"),
                 "key_count": 4,
-                "enabled_key_count": 3,
+                "enabled_key_count": 1,
                 "team_count": 1,
                 "project_count": 1,
             },
@@ -2178,7 +2180,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             self.assertNotIn(forbidden, dir_row, f"组织目录行不得含归属标识字段 {forbidden}")
         self.assertEqual(
             (dir_row["key_count"], dir_row["enabled_key_count"], dir_row["team_count"], dir_row["project_count"]),
-            (4, 3, 1, 1),
+            (4, 1, 1, 1),
         )
         for hidden in hidden_for_b:
             self.assertNotIn(hidden, dir_resp.text, f"组织目录不得出现跨范围标识 {hidden}")
@@ -2220,7 +2222,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             self.assertNotIn(forbidden, item, f"对话组织目录行不得含归属/联系人字段 {forbidden}")
         self.assertEqual(
             (item["keys"], item["keys_enabled"], item["team_count"], item["project_count"]),
-            (4, 3, 1, 1),
+            (4, 1, 1, 1),
         )
         listed_text = json.dumps(listed, ensure_ascii=False)
         for hidden in hidden_for_b:
@@ -2265,7 +2267,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         keys_a = {key["id"]: key for key in detail_a["keys"]}
         self.assertEqual(len(keys_a), 8, "跨范围标识清空不改变 org-a 管理员可见密钥计数")
         self.assertEqual(
-            (detail_a["summary"]["key_count"], detail_a["summary"]["enabled_key_count"]), (8, 6)
+            (detail_a["summary"]["key_count"], detail_a["summary"]["enabled_key_count"]), (8, 2)
         )
         cross_a = keys_a["k-a-cross-team"]
         self.assertIsNone(cross_a.get("team_id"), "org-a 管理员不得看到跨组织团队 tm-b")
@@ -2289,7 +2291,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         )
         self.assertNotIn("k-a-poff", keys_m, "项目范围外密钥仍不可见且不计入计数")
         self.assertEqual(
-            (detail_m["summary"]["key_count"], detail_m["summary"]["enabled_key_count"]), (7, 5)
+            (detail_m["summary"]["key_count"], detail_m["summary"]["enabled_key_count"]), (7, 2)
         )
         self.assertEqual(detail_m["summary"]["key_count"], len(detail_m["keys"]))
         cross_m = keys_m["k-a-cross-team"]
@@ -2313,7 +2315,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         self.assertEqual(
             (member_row["key_count"], member_row["enabled_key_count"], member_row["team_count"],
              member_row["project_count"]),
-            (7, 5, 2, 2),
+            (7, 2, 2, 2),
             "目录计数与详情可见清单一致，隐藏归属不清零也不增加计数",
         )
         chat_m = self._chat_dispatch_ctx("organization_detail", {"id": "org-a"}, "org_member", member_a)
@@ -2328,8 +2330,8 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         # ── 不受限内部角色（平台超管/运维/成本管理员/内部只读）：关系统一原始展示 ──
         self.use_account(self.root_id, "internal")
         root_dir = {row["id"]: row for row in (await self.client.get("/api/organizations")).json()["organizations"]}
-        self.assertEqual((root_dir["org-b"]["key_count"], root_dir["org-b"]["enabled_key_count"]), (4, 3))
-        self.assertEqual((root_dir["org-a"]["key_count"], root_dir["org-a"]["enabled_key_count"]), (8, 6))
+        self.assertEqual((root_dir["org-b"]["key_count"], root_dir["org-b"]["enabled_key_count"]), (4, 1))
+        self.assertEqual((root_dir["org-a"]["key_count"], root_dir["org-a"]["enabled_key_count"]), (8, 2))
         root_b = (await self.client.get("/api/organizations/org-b")).json()
         root_b_keys = {key["id"]: key for key in root_b["keys"]}
         self.assertEqual(root_b_keys["k-b-cross"].get("team_id"), "tm-a", "平台超管保持原始团队标识")
@@ -2483,11 +2485,11 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             with self.subTest(role=role):
                 await assert_role_surfaces(
                     label=f"unrestricted:{role}", org_id="org-a", expected_keys=org_a_expected,
-                    expected_enabled=6, unexpected_org_id=None, chat_role=role, chat_account=account_id,
+                    expected_enabled=2, unexpected_org_id=None, chat_role=role, chat_account=account_id,
                 )
                 await assert_role_surfaces(
                     label=f"unrestricted:{role}", org_id="org-b", expected_keys=org_b_expected,
-                    expected_enabled=3, unexpected_org_id=None, chat_role=role, chat_account=account_id,
+                    expected_enabled=1, unexpected_org_id=None, chat_role=role, chat_account=account_id,
                 )
 
         # 归属组织 org-a 管理员：可见显式归属 org-a 的 k-a-cross-team；不可见显式归属 org-b 的 k-b-cross/k-b-team-cross
@@ -2496,7 +2498,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         with self.subTest(role="org_admin_a"):
             detail_a = await assert_role_surfaces(
                 label="org_admin_a", org_id="org-a", expected_keys=org_a_expected,
-                expected_enabled=6, unexpected_org_id="org-b",
+                expected_enabled=2, unexpected_org_id="org-b",
                 chat_role="org_admin", chat_account=admin_a,
                 hidden_text=("tm-b", "p-b", "k-b-cross", "k-b-team-cross", "k-b-off", '"k-b"', "团队 B", "项目 B", "org-b"),
             )
@@ -2514,7 +2516,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         with self.subTest(role="org_admin_b"):
             detail_b = await assert_role_surfaces(
                 label="org_admin_b", org_id="org-b", expected_keys=org_b_expected,
-                expected_enabled=3, unexpected_org_id="org-a",
+                expected_enabled=1, unexpected_org_id="org-a",
                 chat_role="org_admin", chat_account=admin_b,
                 hidden_text=("tm-a", "p-a", "k-a-cross-team", "k-a-poff", "k-a-off", "团队 A", "项目 A", "org-a"),
             )
@@ -2538,7 +2540,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         with self.subTest(role="org_member_a"):
             detail_m = await assert_role_surfaces(
                 label="org_member_a", org_id="org-a", expected_keys=member_expected,
-                expected_enabled=5, unexpected_org_id="org-b",
+                expected_enabled=2, unexpected_org_id="org-b",
                 chat_role="org_member", chat_account=member_a,
                 hidden_text=("k-a-poff", "tm-b", "p-b", "k-b-cross", "k-b-team-cross", '"k-b"', "团队 B", "项目 B", "org-b"),
             )
@@ -2554,7 +2556,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         with self.subTest(role="team_admin_a"):
             detail_t = await assert_role_surfaces(
                 label="team_admin_a", org_id="org-a", expected_keys=org_a_expected,
-                expected_enabled=6, unexpected_org_id="org-b",
+                expected_enabled=2, unexpected_org_id="org-b",
                 chat_role="org_member", chat_account=team_admin_a,
                 hidden_text=("tm-b", "p-b", "k-b-cross", "k-b-team-cross", "k-b-off", '"k-b"', "团队 B", "项目 B", "org-b"),
             )
@@ -2567,7 +2569,7 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
         with self.subTest(role="internal_member"):
             await assert_role_surfaces(
                 label="internal_member", org_id="org-a", expected_keys=org_a_expected,
-                expected_enabled=6, unexpected_org_id="org-b",
+                expected_enabled=2, unexpected_org_id="org-b",
                 chat_role="internal_member", chat_account=internal_member_id,
                 hidden_text=("tm-b", "p-b", "k-b-cross", "k-b-team-cross", '"k-b"', "团队 B", "项目 B", "org-b"),
             )
@@ -2654,6 +2656,9 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
                          (f"tm-x{suffix}", "t1", org_id, f"团队{suffix}", None, None, 1))
             conn.execute("INSERT INTO projects VALUES (?,?,?,?,?,?,?)",
                          (f"p-x{suffix}", "t1", f"tm-x{suffix}", None, f"项目{suffix}", None, 1))
+            # 团队成员关系齐全，密钥状态为 active，保持启用中计数断言为 1
+            conn.execute("INSERT INTO team_memberships VALUES (?,?,?,?)",
+                         (f"tm-x{suffix}", f"sub-x{suffix}", "user", 1))
             digest = _hash(f"k-x{suffix}")
             self.hashes[f"k-x{suffix}"] = digest
             conn.execute(

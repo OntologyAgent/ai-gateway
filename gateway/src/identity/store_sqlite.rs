@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
@@ -28,8 +27,8 @@ use crate::schema::{CapabilitySnapshot, SchemaFuture, SchemaSource};
 /// 密钥表上四个**可选**列的探测结果：每列在不在。
 ///
 /// 由存储适配器在启动时逐列探测，随启动能力快照交给装配点，
-/// `GET /admin/schema` 密钥库那一份原样报出。JSON 里键就是列名。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+/// `GET /admin/schema` 密钥库那一份原样报出；快照 JSON 键就是列名。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OptionalColumns {
     pub default_project_id: bool,
     pub default_application_id: bool,
@@ -41,12 +40,9 @@ pub struct OptionalColumns {
     /// 密钥封禁列在不在。不在 = 不判封禁（老库兼容）。
     pub blocked: bool,
     /// teams.models / projects.models 列在不在（模型可见性约束；不进 gateway_sees 对外 JSON）。
-    #[serde(skip)]
     pub team_models: bool,
-    #[serde(skip)]
     pub project_models: bool,
     /// organizations.models 列在不在（组织级模型可见性上限）。
-    #[serde(skip)]
     pub org_models: bool,
 }
 
@@ -628,9 +624,14 @@ impl SqliteKeyResolver {
 
 /// 启动能力快照：把可选列探测结果按既有 JSON 字段原样交出去。
 fn capability_snapshot(columns: OptionalColumns) -> CapabilitySnapshot {
-    CapabilitySnapshot::new(
-        serde_json::to_value(columns).expect("optional columns serialize to a JSON object"),
-    )
+    CapabilitySnapshot::new(serde_json::json!({
+        "default_project_id": columns.default_project_id,
+        "default_application_id": columns.default_application_id,
+        "default_tool_id": columns.default_tool_id,
+        "expires_at": columns.expires_at,
+        "allowed_models": columns.allowed_models,
+        "blocked": columns.blocked,
+    }))
 }
 
 /// SQLite 结构报告来源：现查库结构，并附启动时能力快照（启动后加列不改变快照）。

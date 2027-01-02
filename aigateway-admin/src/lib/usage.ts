@@ -96,6 +96,10 @@ export type UsageEvent = {
   project_source: "key" | "request" | null;
   application_source: "key" | "request" | null;
   tool_source: "key" | "request" | null;
+  /** #280：密钥归属类别：personal / team_member / team / service_account / agent；老库与历史行为 null。 */
+  key_type: "personal" | "team_member" | "team" | "service_account" | "agent" | null;
+  /** #280：密钥默认归属项目；请求声明覆盖有效项目时仍保留；无绑定与老库为 null。 */
+  key_project_id: string | null;
 };
 
 /** #352：按请求的 MCP 工具调用明细（不含地址、令牌、参数与结果正文）。 */

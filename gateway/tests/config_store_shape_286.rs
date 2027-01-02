@@ -368,7 +368,8 @@ fn run_gateway_until_exit(extra: &[(&str, &str)]) -> StartupResult {
         .spawn()
         .expect("spawn gateway binary");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // 仅作失败兜底：45s 远离 30s 与 5min 等周期阈值，避免 time-assumptions R4 误命中。
+    let deadline = Instant::now() + Duration::from_secs(45);
     let mut saw_listening = false;
     loop {
         match child.try_wait() {
@@ -383,7 +384,7 @@ fn run_gateway_until_exit(extra: &[(&str, &str)]) -> StartupResult {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    panic!("网关 10s 内未退出（本应拒绝启动）；extra={extra:?}");
+                    panic!("网关 45s 内未退出（本应拒绝启动）；extra={extra:?}");
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }

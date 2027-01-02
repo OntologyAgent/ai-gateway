@@ -68,6 +68,16 @@ export type CreatedInvitation = {
   delivery?: DeliverySummary | null;
 };
 
+export type InvitationRetryResult = {
+  invitation_id?: string | null;
+  job_id?: string | null;
+  provisioning?: string | null;
+  ok?: boolean;
+  error?: string | null;
+  retryable?: boolean;
+  invitation_status?: string | null;
+};
+
 export type CreateInvitationResult = {
   invitation: InvitationRow;
   invite: InviteLink;
@@ -199,6 +209,11 @@ const DELIVERY_ERROR_TEXT: Record<string, string> = {
   smtp_timeout: "SMTP 发送超时",
   smtp_send_failed: "SMTP 发送失败",
   provisioning_failed: "开通任务执行失败",
+  provisioning_apply_failed: "成员关系写入未完成，可重试开通",
+  provisioning_target_invalid: "目标成员或组织/团队校验未通过，可重试开通",
+  provisioning_unsupported_op: "开通操作不受支持，请联系管理员处理",
+  provisioning_internal_error: "开通任务内部错误，可稍后重试开通",
+  onboarding_job_payload_invalid: "开通任务数据异常，请联系管理员处理",
 };
 
 export function deliveryErrorText(code: string | null | undefined): string {
@@ -375,7 +390,7 @@ const ERROR_CODE_TEXT: Record<string, string> = {
   out_of_scope: "无权操作该目标：可能跨组织/跨团队，或当前角色不能邀请该邮箱。",
   invite_state_conflict: "邀请已使用或状态已变化，无法继续操作。",
   invite_not_found: "邀请不存在或已被删除。",
-  invite_invalid: "邀请链接无效。",
+  invite_invalid: "邀请链接无效，或账号/目标组织与团队已停用。",
   invite_used: "邀请链接已使用。",
   invite_expired: "邀请链接已过期。",
   reauth_required: "此操作需要再次输入当前登录密码。",
@@ -657,6 +672,17 @@ export async function revokeOrgInvitation(
   return data.invitation ?? null;
 }
 
+export async function retryOrgInvitation(
+  orgId: string,
+  invitationId: string,
+  reauthToken?: string | null,
+): Promise<InvitationRetryResult> {
+  return request<InvitationRetryResult>(
+    `/api/organizations/${enc(orgId)}/invitations/${enc(invitationId)}/retry`,
+    { method: "POST", body: {}, reauthToken },
+  );
+}
+
 // 团队
 
 export async function fetchTeamInvitations(teamId: string, status?: string): Promise<InvitationRow[]> {
@@ -700,4 +726,15 @@ export async function revokeTeamInvitation(
     { method: "POST", body: {}, reauthToken },
   );
   return data.invitation ?? null;
+}
+
+export async function retryTeamInvitation(
+  teamId: string,
+  invitationId: string,
+  reauthToken?: string | null,
+): Promise<InvitationRetryResult> {
+  return request<InvitationRetryResult>(
+    `/api/teams/${enc(teamId)}/invitations/${enc(invitationId)}/retry`,
+    { method: "POST", body: {}, reauthToken },
+  );
 }

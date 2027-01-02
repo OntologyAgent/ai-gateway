@@ -20,6 +20,7 @@ import {
   fetchOrgInvitations,
   invitationErrorTextFrom,
   resendOrgInvitation,
+  retryOrgInvitation,
   revokeOrgInvitation,
   type InvitationRow,
 } from "@/lib/invitations";
@@ -209,6 +210,7 @@ export function OrganizationDetail() {
               teamNames={teamNameMap}
               onResend={(row) => resendOrgInvitation(organization.id, row.id)}
               onRevoke={(row) => revokeOrgInvitation(organization.id, row.id)}
+              onRetry={(row) => retryOrgInvitation(organization.id, row.id)}
               emptyHint="邀请成员加入组织后，这里会显示待接受、投递与过期状态。"
             />
           ) : (

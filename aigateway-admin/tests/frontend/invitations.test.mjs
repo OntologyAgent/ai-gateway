@@ -87,7 +87,9 @@ test("invitations：投递状态、失败原因与重试次数文案", () => {
   assert.equal(deliveryErrorText("smtp_timeout"), "SMTP 发送超时");
   assert.equal(deliveryErrorText(null), "未知原因");
   assert.equal(deliveryErrorText("custom_code"), "未知错误");
-  assert.equal(deliveryErrorText("provisioning_internal_error"), "未知错误");
+  // #543：开通公开码已有可读原因映射，不再落入「未知错误」；未识别码兜底语义保持不变。
+  assert.notEqual(deliveryErrorText("provisioning_internal_error"), "未知错误");
+  assert.ok(deliveryErrorText("provisioning_internal_error").length > 0);
 
   assert.equal(deliverySummaryText(null), "未通过邮件投递，可复制上述一次性链接人工发送");
   assert.equal(deliverySummaryText(null, { resendHint: true }), "未通过邮件投递；如需新链接请重发邀请");

@@ -44,6 +44,7 @@ export type InvitationListProps = {
   onRefresh?: () => void;
   onResend?: (invitation: InvitationDisplayRow) => Promise<InvitationListResendResult | void>;
   onRevoke?: (invitation: InvitationDisplayRow) => Promise<unknown>;
+  onRetry?: (invitation: InvitationDisplayRow) => Promise<unknown>;
   resendDisabledReason?: string | null;
   teamNames?: Record<string, string>;
   emptyHint?: string;
@@ -60,6 +61,7 @@ export function InvitationList({
   onRefresh,
   onResend,
   onRevoke,
+  onRetry,
   resendDisabledReason = null,
   teamNames = {},
   emptyHint,
@@ -107,6 +109,20 @@ export function InvitationList({
     try {
       await onRevoke(row);
       if (issued?.id === row.id) setIssued(null);
+      onRefresh?.();
+    } catch (e) {
+      setActionError(invitationErrorTextFrom(e));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRetry = async (row: InvitationDisplayRow) => {
+    if (!onRetry || busyKey) return;
+    setBusyKey(`retry:${row.id}`);
+    setActionError(null);
+    try {
+      await onRetry(row);
       onRefresh?.();
     } catch (e) {
       setActionError(invitationErrorTextFrom(e));
@@ -208,8 +224,10 @@ export function InvitationList({
               {rows.map((row) => {
                 const resendAvailable = canResendInvitation(row) && Boolean(onResend);
                 const revokeAvailable = canRevokeInvitation(row) && Boolean(onRevoke);
+                const retryAvailable = row.status === "failed" && Boolean(onRetry);
                 const resendBusy = busyKey === `resend:${row.id}`;
                 const revokeBusy = busyKey === `revoke:${row.id}`;
+                const retryBusy = busyKey === `retry:${row.id}`;
                 return (
                   <TableRow key={row.id} className="border-border/60" data-invitation-id={row.id}>
                     <TableCell className="px-4.5 py-2 align-top">
@@ -278,7 +296,18 @@ export function InvitationList({
                               {revokeBusy ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}撤销
                             </Button>
                           ) : null}
-                          {!resendAvailable && !revokeAvailable ? <span className="text-faint">—</span> : null}
+                          {row.status === "failed" && onRetry ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              className={actionButtonClass}
+                              onClick={() => void handleRetry(row)}
+                              disabled={busyKey !== null}
+                            >
+                              {retryBusy ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}重试开通
+                            </Button>
+                          ) : null}
+                          {!resendAvailable && !revokeAvailable && !retryAvailable ? <span className="text-faint">—</span> : null}
                         </div>
                       ) : (
                         <span className="text-faint">—</span>

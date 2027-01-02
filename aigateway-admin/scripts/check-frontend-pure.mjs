@@ -30,6 +30,7 @@ import "../tests/frontend/pricingLookup.test.mjs";
 import "../tests/frontend/providerModelSync.test.mjs";
 import "../tests/frontend/onboarding.test.mjs";
 import "../tests/frontend/invitations.test.mjs";
+import "../tests/frontend/invitationRetry543.test.mjs";
 import "../tests/frontend/sso.test.mjs";
 import "../tests/frontend/providerBalance.test.mjs";
 import "../tests/frontend/presets.test.mjs";
@@ -128,6 +129,7 @@ import "../tests/frontend/identityChain281.test.mjs";
 import "../tests/frontend/userTeamAttribution521.test.mjs";
 import "../tests/frontend/keyStatus250.test.mjs";
 import "../tests/frontend/keysStaleResponse545.test.mjs";
+import "../tests/frontend/oxlintSetState514.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

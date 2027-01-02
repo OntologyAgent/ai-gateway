@@ -24,6 +24,7 @@ import {
   fetchTeamInvitations,
   invitationErrorTextFrom,
   resendTeamInvitation,
+  retryTeamInvitation,
   revokeTeamInvitation,
   type InvitationRow,
 } from "@/lib/invitations";
@@ -326,6 +327,7 @@ export function TeamDetail() {
               onRefresh={loadInvitations}
               onResend={(row) => resendTeamInvitation(team.id, row.id)}
               onRevoke={(row) => revokeTeamInvitation(team.id, row.id)}
+              onRetry={(row) => retryTeamInvitation(team.id, row.id)}
               emptyHint="邀请成员加入团队后，这里会显示待接受、投递与过期状态。"
             />
           ) : (

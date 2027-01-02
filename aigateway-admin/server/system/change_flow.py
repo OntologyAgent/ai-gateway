@@ -796,15 +796,6 @@ def _normalize_onboarding_ops(main, ops: object) -> tuple[list[dict] | None, str
     if not isinstance(ops, list):
         return None, ONBOARDING_UNSUPPORTED_OP
     batch_org_members: set[tuple[str, str]] = set()
-    for item in ops:
-        if (
-            isinstance(item, dict)
-            and item.get("op") == "org.member.upsert"
-            and item.get("enabled", True) is not False
-            and _nonempty_str(item.get("user_id"))
-            and _nonempty_str(item.get("organization_id"))
-        ):
-            batch_org_members.add((str(item["user_id"]), str(item["organization_id"])))
     normalized: list[dict] = []
     for item in ops:
         if not isinstance(item, dict):
@@ -814,7 +805,14 @@ def _normalize_onboarding_ops(main, ops: object) -> tuple[list[dict] | None, str
             return None, ONBOARDING_UNSUPPORTED_OP
         if name == "org.member.upsert":
             op, error = _validate_org_member_op(main, item)
+            if error is None and op is not None:
+                key = (str(op["user_id"]), str(op["organization_id"]))
+                if op.get("enabled", True):
+                    batch_org_members.add(key)
+                else:
+                    batch_org_members.discard(key)
         elif name == "team.member.upsert":
+            # #543：按文档顺序累计，只认可前面已通过且启用中的组织成员写入。
             op, error = _validate_team_member_op(main, item, batch_org_members)
         elif name == "team.upsert":
             op, error = _validate_team_models_op(main, item)

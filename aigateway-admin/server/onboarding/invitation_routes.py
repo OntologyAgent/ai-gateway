@@ -154,6 +154,30 @@ async def revoke_organization_invitation(
     return JSONResponse(result)
 
 
+@router.post("/api/organizations/{org_id}/invitations/{invitation_id}/retry")
+async def retry_organization_invitation(
+    org_id: str, invitation_id: str, request: Request,
+) -> JSONResponse:
+    ctx, store, failure = _session_context(request)
+    if failure is not None:
+        return failure
+    main = _main()
+    try:
+        scope = invitations._authorize_org_scope(main, ctx, org_id)
+        record = invitations._load_target_invitation(
+            store, invitation_id, target_type="organization",
+            organization_id=scope["organization"]["id"],
+        )
+        result = await invitations.retry_invitation_job(
+            store, main, record["id"], ctx=ctx,
+            source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _error(main, exc)
+    return JSONResponse(result)
+
+
 # ── 团队邀请 ──────────────────────────────────────────────────────
 
 
@@ -230,6 +254,29 @@ async def revoke_team_invitation(
         result = invitations.revoke_invitation(
             store, main, ctx, invitation_id,
             target_type="team", team_id=team_id,
+            source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _error(main, exc)
+    return JSONResponse(result)
+
+
+@router.post("/api/teams/{team_id}/invitations/{invitation_id}/retry")
+async def retry_team_invitation(
+    team_id: str, invitation_id: str, request: Request,
+) -> JSONResponse:
+    ctx, store, failure = _session_context(request)
+    if failure is not None:
+        return failure
+    main = _main()
+    try:
+        scope = invitations._authorize_team_scope(main, ctx, team_id)
+        record = invitations._load_target_invitation(
+            store, invitation_id, target_type="team", team_id=scope["team"]["id"],
+        )
+        result = await invitations.retry_invitation_job(
+            store, main, record["id"], ctx=ctx,
             source_ip=main._client_ip(request),
             user_agent=request.headers.get("user-agent"),
         )

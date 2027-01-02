@@ -34,6 +34,7 @@ export type Session = {
 export type InviteInfo = {
   valid: boolean;
   reason?: string;
+  message?: string;
   target_type?: string;
   account_id?: string | null;
   login_name?: string;
@@ -129,7 +130,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_credentials: "登录名或密码不正确",
   too_many_attempts: "尝试次数过多，请稍后再试",
   admin_db_unavailable: "管理库不可用，请联系管理员",
-  invite_invalid: "邀请链接无效",
+  invite_invalid: "邀请链接无效，或账号/目标组织与团队已停用。",
   invite_expired: "邀请链接已过期",
   invite_used: "邀请链接已使用",
   current_password_invalid: "当前密码不正确",
@@ -149,7 +150,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   registration_unavailable: "注册暂时不可用，请稍后再试",
   onboarding_policy_invalid: "自助注册配置不可用，请联系管理员",
   email_conflict: "邮箱已被其他账号使用",
-  provisioning_failed: "邀请已接受，但默认开通失败，请联系管理员重试",
+  provisioning_failed: "开通未完成，可点击「重试开通」再试；若仍失败，请联系组织管理员或平台管理员重试。",
   reauth_required: "敏感操作需要输入当前密码再次验证",
   reauth_expired: "二次验证已过期，请重新输入当前密码",
   reauth_consumed: "这次二次验证已经用过，请重新输入当前密码",
@@ -400,7 +401,7 @@ export async function acceptInvite(
       ok: true,
       accepted: true,
       provisioning: "failed",
-      message: typeof body.message === "string" ? body.message : "邀请已接受，但默认开通失败，请联系管理员重试。",
+      message: typeof body.message === "string" ? body.message : "开通未完成，可点击「重试开通」再试；若仍失败，请联系组织管理员或平台管理员重试。",
     };
   }
   return { ok: false, error: messageForBody(body, "接受邀请失败", res.status) };

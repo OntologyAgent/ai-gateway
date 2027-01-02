@@ -692,8 +692,9 @@ async fn team_delete_audit_snapshot_keeps_diff_independent_null_and_other_delete
     );
     assert!(existing_team(&keys, "tm-rej").await.unwrap().is_some());
 
-    // 其他删除（org.delete / project.delete）保持既有形状：不新增 snapshot。
-    seed_org(&keys, "org-del", "t1", true).await;
+    // org.delete 按 #481 规则：启用中组织不可删除，停用后删除成功；成功审计只留
+    // op/id/snapshot/member_impact，不再写旧 diff（见 org_delete_guard_tests.rs）。
+    seed_org(&keys, "org-del", "t1", false).await;
     let org_deleted = apply_keys(
         &registry,
         &keys,
@@ -711,10 +712,38 @@ async fn team_delete_audit_snapshot_keeps_diff_independent_null_and_other_delete
     let org_changes: serde_json::Value =
         serde_json::from_str(&audit_column(&registry, "c_484_org_del", "changes_json").await)
             .unwrap();
-    assert!(
-        org_changes[0].get("snapshot").is_none(),
-        "org.delete 不新增 snapshot：{org_changes}"
+    let org_entry = org_changes[0].as_object().expect("org.delete 审计条目");
+    let org_entry_keys: std::collections::BTreeSet<&str> =
+        org_entry.keys().map(String::as_str).collect();
+    assert_eq!(
+        org_entry_keys,
+        ["id", "member_impact", "op", "snapshot"]
+            .into_iter()
+            .collect(),
+        "org.delete 成功审计只留 op/id/snapshot/member_impact：{org_changes}"
     );
+    assert_eq!(org_changes[0]["op"], "org.delete");
+    assert_eq!(org_changes[0]["id"], "org-del");
+    assert!(
+        org_changes[0].get("diff").is_none(),
+        "org.delete 成功审计不再写旧 diff：{org_changes}"
+    );
+    assert_eq!(
+        org_changes[0]["snapshot"],
+        serde_json::json!({
+            "id": "org-del",
+            "tenant_id": "t1",
+            "kind": "internal",
+            "enabled": false
+        }),
+        "org.delete 快照取删除前已停用状态与删除前字段（夹具表无展示列）：{org_changes}"
+    );
+    assert_eq!(
+        org_changes[0]["member_impact"],
+        serde_json::json!({"count": 0, "members": []}),
+        "org.delete 审计带随删成员影响面：{org_changes}"
+    );
+    // 其他删除（project.delete）保持既有形状：不新增 snapshot。
     seed_team(
         &keys,
         "tm-proj-del",

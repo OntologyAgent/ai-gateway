@@ -26,7 +26,6 @@
 
 mod common;
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1553,16 +1552,17 @@ fn ac4_test_double_stays_out_of_production_compilation_and_config_shape() {
         "不得新增 feature 来开启替身存储（配置形状不变）"
     );
 
-    // `KeysStoreConfig` 仍只有 Sqlite / Redis 两个变体。
+    // `KeysStoreConfig` 是中性配置（#286：存储类型 id + 不透明连接信息），
+    // 不新增存储专属变体、路径形状或替身配置取值。
     let config_prod = production_part(&read_repo_file(&root, "gateway/src/config.rs"));
     let start = config_prod
-        .find("pub enum KeysStoreConfig")
-        .expect("config.rs 应有 KeysStoreConfig");
+        .find("pub struct KeysStoreConfig")
+        .expect("config.rs 应有中性 KeysStoreConfig");
     let bytes = config_prod.as_bytes();
     let open = config_prod[start..]
         .find('{')
         .map(|offset| start + offset)
-        .expect("KeysStoreConfig 应有方法体");
+        .expect("KeysStoreConfig 应有结构体定义");
     let mut depth = 0usize;
     let mut end = None;
     for (index, &byte) in bytes.iter().enumerate().skip(open) {
@@ -1577,25 +1577,19 @@ fn ac4_test_double_stays_out_of_production_compilation_and_config_shape() {
         }
     }
     let body = &config_prod[open + 1..end.expect("KeysStoreConfig 花括号闭合")];
-    let mut variants = BTreeSet::new();
-    for line in body.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
-            continue;
-        }
-        let name: String = line
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-            variants.insert(name);
-        }
+    for forbidden in [
+        "Sqlite",
+        "Redis",
+        "Standin",
+        "PathBuf",
+        "GATEWAY_KEYS_SQLITE_PATH",
+        "GATEWAY_KEYS_STANDIN_ENDPOINT",
+    ] {
+        assert!(
+            !body.contains(forbidden),
+            "KeysStoreConfig 不得含存储专属变体、路径形状或替身配置取值 `{forbidden}`：{body}"
+        );
     }
-    assert_eq!(
-        variants,
-        BTreeSet::from(["Redis".to_string(), "Sqlite".to_string()]),
-        "KeysStoreConfig 只能有 Sqlite / Redis 两个变体，不新增替身配置取值"
-    );
 }
 
 /// 门禁扫描器自检：能命中禁止标识、忽略注释、不误伤字符串里的非整词片段。

@@ -24,6 +24,7 @@ export function Users() {
   const [error, setError] = useState<LoadError | null>(null);
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
+  const [team, setTeam] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<IdentityUser | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -32,7 +33,7 @@ export function Users() {
   const load = useCallback(() => {
     setSelected(new Set());
     setLoading(true);
-    fetchUsers({ q: q.trim(), status })
+    fetchUsers({ q: q.trim(), status, team: team.trim() })
       .then((payload) => {
         setRows(payload.users);
         setError(null);
@@ -42,7 +43,7 @@ export function Users() {
         setError({ code: err.code, message: err.message || "读取用户失败" });
       })
       .finally(() => setLoading(false));
-  }, [q, status]);
+  }, [q, status, team]);
 
   useEffect(() => {
     load();
@@ -86,6 +87,12 @@ export function Users() {
           <option value="invited">待激活</option>
           <option value="disabled">已停用</option>
         </select>
+        <Input
+          className="h-8 w-[200px]"
+          placeholder="按团队编号筛选"
+          value={team}
+          onChange={(event) => setTeam(event.target.value)}
+        />
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个用户</span>
       </div>
 

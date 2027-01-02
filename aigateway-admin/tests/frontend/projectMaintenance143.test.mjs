@@ -83,8 +83,12 @@ test("AC-1 详情趋势与花费同卡展示、配额未配置空态与时间线
   assert.match(spendBlock, /filters\?:/, "fetchUsageSpend 支持实体过滤参数");
   assert.match(spendBlock, /params\.filters/, "花费过滤条件写入查询串");
 
+  // #480 三态文案（C-3/C-8）：可读且无策略「未配置预算」；配额/用量不可算分别显示原因，不误报未配置。
   const quota = readSource("components/app/EntityQuotaCard.tsx");
-  assert.ok(quota.includes("未配置该实体的配额或预算"), "配额卡保留未配置空态说明");
+  assert.match(quota, /未配置预算/, "配额卡保留未配置空态说明（「未配置预算」）");
+  assert.match(quota, /配额暂时无法计算/, "配额卡配额不可算显示「配额暂时无法计算：原因」");
+  assert.match(quota, /用量暂时无法计算/, "配额卡用量不可算显示「用量暂时无法计算：原因」");
+  assert.doesNotMatch(quota, /未配置该实体的配额或预算/, "读不到策略不得显示为未配置");
 
   const detail = readSource("pages/ProjectDetail.tsx");
   for (const marker of ["<EntityUsageTrend", "<EntityQuotaCard", "<IdentityTimeline", "项目密钥", "活动时间线"]) {

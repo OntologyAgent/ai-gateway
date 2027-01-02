@@ -443,6 +443,9 @@ export function Keys() {
                             : policy.max_amount_micros === 0
                               ? "禁止"
                               : formatMicrosAmount(policy.max_amount_micros, "USD");
+                        if (policy.usage_status === "unavailable" || !policy.usage) {
+                          return <div className="whitespace-nowrap text-faint">用量暂时无法计算：{policy.usage_reason_text || "原因未知"}</div>;
+                        }
                         return (
                           <div className="space-y-0.5">
                             <div className="whitespace-nowrap text-faint">

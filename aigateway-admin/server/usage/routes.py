@@ -20,12 +20,14 @@ from server.usage import org_views
 from server.usage.events_window import summarize_events_window
 from server.usage.key_query import (
     KeyListError,
+    _DEFAULT_ATTRIBUTION_COLUMNS,
     _normalize_allowed_models,
     attach_key_status,
     attribution_maps as _attribution_maps,
     key_row_visible as _key_row_visible,
     mask_key_attribution as _mask_key_attribution,
     missing_identity_model as _missing_identity_model,
+    optional_key_select,
     query_keys,
     status_optional_select as _status_optional_select,
 )
@@ -107,8 +109,7 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
         return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
     sql = """
-        SELECT k.id, k.enabled, k.tenant_id AS _tenant_id,
-               k.default_project_id, k.default_application_id, k.default_tool_id,
+        SELECT k.id, k.enabled, k.tenant_id AS _tenant_id{default_columns},
                COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,
                CASE WHEN k.user_id IS NOT NULL THEN 'person'
                     WHEN k.agent_id IS NOT NULL THEN 'agent' ELSE 'team' END AS subject_kind,
@@ -116,8 +117,8 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
                     WHEN k.agent_id IS NOT NULL THEN a.enabled
                     ELSE t.enabled END AS subject_enabled,
                COALESCE(k.organization_id, t.organization_id) AS org_id,
-               o.kind AS org_kind, o.enabled AS org_enabled, o.name AS org_name,
-               CASE WHEN k.user_id IS NOT NULL THEN COALESCE(u.display_name, u.name, u.login_name, u.id)
+               o.kind AS org_kind, o.enabled AS org_enabled{org_name},
+               CASE WHEN k.user_id IS NOT NULL THEN {user_subject_name}
                     WHEN k.agent_id IS NOT NULL THEN COALESCE(a.name, a.id)
                     ELSE COALESCE(t.name, t.team_alias, t.id) END AS subject_name{key_columns}
         FROM virtual_keys k
@@ -132,9 +133,20 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
         try:
             if (resp := _identity_model_ready(main, conn)) is not None:
                 return resp
+            default_columns = main._select_columns(
+                "k", main._optional_columns(conn, "virtual_keys", _DEFAULT_ATTRIBUTION_COLUMNS)
+            )
             key_columns_present = main._optional_columns(conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS)
             key_columns = main._select_columns("k", key_columns_present)
-            row = conn.execute(sql.format(key_columns=key_columns), (key_id,)).fetchone()
+            selectors = optional_key_select(main, conn)
+            row = conn.execute(
+                sql.format(
+                    key_columns=key_columns,
+                    default_columns=default_columns,
+                    **selectors,
+                ),
+                (key_id,),
+            ).fetchone()
             status_maps = main._load_key_status_maps(conn)
             if status_maps is None:
                 return JSONResponse({"error": "identity_model_not_ready"}, status_code=503)
@@ -146,6 +158,8 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
     if row is None:
         return JSONResponse({"error": "key_not_found"}, status_code=404)
     key = dict(row)
+    for column in _DEFAULT_ATTRIBUTION_COLUMNS:
+        key.setdefault(column, None)
     if "allowed_models" in key:
         key["allowed_models"] = _normalize_allowed_models(key["allowed_models"])
     if "blocked" in key:

@@ -48,9 +48,26 @@ const AUTH_ANTHROPIC_BODY: &str =
 const AUTH_OPENAI_BODY: &str = r#"{"error":{"message":"invalid gateway token","type":"authentication_error","param":null,"code":null}}"#;
 
 /// 启动失败三档语义的最小类别短语（不绑定 #309 负责的整句文案）。
+/// 结构缺失按 #309 定稿 A3 细分缺表与缺列两类，并点名 `表` / `表.列`。
 const OPEN_CATEGORY: &str = "cannot be opened";
 const UNREADABLE_CATEGORY: &str = "cannot be read";
-const SCHEMA_CATEGORY: &str = "missing a required table or column";
+const MISSING_TABLE_CATEGORY: &str = "missing a required table";
+const MISSING_COLUMN_CATEGORY: &str = "missing a required column";
+
+/// #309 定稿 A3 缺表短语：类别短语 + 反引号点名的具体表。
+fn missing_table_phrase(table: &str) -> String {
+    format!("{MISSING_TABLE_CATEGORY} `{table}`")
+}
+
+/// #309 定稿 A3 缺列短语：类别短语 + 反引号点名的具体 `表.列`。
+fn missing_column_phrase(table: &str, column: &str) -> String {
+    format!("{MISSING_COLUMN_CATEGORY} `{table}.{column}`")
+}
+
+/// 结构不对（缺表或缺列）语义判定：命中任一 A3 类别短语即视为结构缺失输出。
+fn reports_schema_category(stderr: &str) -> bool {
+    stderr.contains(MISSING_TABLE_CATEGORY) || stderr.contains(MISSING_COLUMN_CATEGORY)
+}
 
 /// 启动失败子进程的显式哨兵凭据：只允许以 `set` 形式出现在 startup 摘要，值不得出现在任何输出里。
 const STATIC_TOKEN: &str = "agw-283-static-token-sentinel-0001";
@@ -1145,7 +1162,7 @@ async fn ac1_startup_refuses_missing_path_directory_and_non_sqlite_store() {
         &[missing_text.as_str(), missing_marker.as_str()],
     );
     assert!(
-        !outcome.stderr.contains(SCHEMA_CATEGORY) && !outcome.stderr.contains(UNREADABLE_CATEGORY),
+        !reports_schema_category(&outcome.stderr) && !outcome.stderr.contains(UNREADABLE_CATEGORY),
         "路径不存在应归打不开而非缺表或读不出来：{}",
         outcome.stderr
     );
@@ -1165,7 +1182,7 @@ async fn ac1_startup_refuses_missing_path_directory_and_non_sqlite_store() {
         &[dir_text.as_str(), dir_marker.as_str()],
     );
     assert!(
-        !outcome.stderr.contains(SCHEMA_CATEGORY) && !outcome.stderr.contains(UNREADABLE_CATEGORY),
+        !reports_schema_category(&outcome.stderr) && !outcome.stderr.contains(UNREADABLE_CATEGORY),
         "路径是目录应归打不开：{}",
         outcome.stderr
     );
@@ -1185,7 +1202,7 @@ async fn ac1_startup_refuses_missing_path_directory_and_non_sqlite_store() {
         &[garbage_text.as_str(), garbage_sentinel],
     );
     assert!(
-        !outcome.stderr.contains(SCHEMA_CATEGORY),
+        !reports_schema_category(&outcome.stderr),
         "非 SQLite 文件应归读不出来而非缺表：{}",
         outcome.stderr
     );
@@ -1232,7 +1249,7 @@ async fn ac1_permission_denied_store_samples_skip_when_privileged() {
         &[noperm_text.as_str()],
     );
     assert!(
-        !outcome.stderr.contains(SCHEMA_CATEGORY) && !outcome.stderr.contains(UNREADABLE_CATEGORY),
+        !reports_schema_category(&outcome.stderr) && !outcome.stderr.contains(UNREADABLE_CATEGORY),
         "无读取权限应归打不开：{}",
         outcome.stderr
     );
@@ -1266,7 +1283,7 @@ async fn ac1_permission_denied_store_samples_skip_when_privileged() {
         &[wal_db_text.as_str(), wal_marker.as_str()],
     );
     assert!(
-        !outcome.stderr.contains(SCHEMA_CATEGORY),
+        !reports_schema_category(&outcome.stderr),
         "WAL 缺旁路且目录不可写应归读不出来而非缺表：{}",
         outcome.stderr
     );
@@ -1357,23 +1374,25 @@ async fn ac2_startup_refuses_each_missing_required_table_and_column() {
         )
         .await;
         let path_text = missing_table_db.to_string_lossy().into_owned();
+        let expected_table_phrase = missing_table_phrase(table);
         let outcome = assert_refused(
             &[
                 ("GATEWAY_KEYS_STORE", "sqlite"),
                 ("GATEWAY_KEYS_SQLITE_PATH", path_text.as_str()),
             ],
-            &["GATEWAY_KEYS_SQLITE_PATH", SCHEMA_CATEGORY, table],
+            &["GATEWAY_KEYS_SQLITE_PATH", expected_table_phrase.as_str()],
             &[path_text.as_str()],
         );
         assert!(
             !outcome.stderr.contains(OPEN_CATEGORY)
-                && !outcome.stderr.contains(UNREADABLE_CATEGORY),
-            "缺表 {table} 应归结构缺失：{}",
+                && !outcome.stderr.contains(UNREADABLE_CATEGORY)
+                && !outcome.stderr.contains(MISSING_COLUMN_CATEGORY),
+            "缺表 {table} 应归结构缺失（缺表）而非缺列/打不开/读不出来：{}",
             outcome.stderr
         );
         assert_startup_excerpt_logged(&outcome, &[path_text.as_str()]);
 
-        // 该表每一个必需列缺失：同样结构缺失并点名该表（不要求点名列名）。
+        // 该表每一个必需列缺失：同样结构缺失并点名该表与该列（A3 缺列短语 `表.列`）。
         for column in columns {
             let missing_column_db = root.file(&format!("missing-column-{table}-{column}.db"));
             write_db(
@@ -1385,18 +1404,20 @@ async fn ac2_startup_refuses_each_missing_required_table_and_column() {
             )
             .await;
             let path_text = missing_column_db.to_string_lossy().into_owned();
+            let expected_column_phrase = missing_column_phrase(table, column);
             let outcome = assert_refused(
                 &[
                     ("GATEWAY_KEYS_STORE", "sqlite"),
                     ("GATEWAY_KEYS_SQLITE_PATH", path_text.as_str()),
                 ],
-                &["GATEWAY_KEYS_SQLITE_PATH", SCHEMA_CATEGORY, table],
+                &["GATEWAY_KEYS_SQLITE_PATH", expected_column_phrase.as_str()],
                 &[path_text.as_str()],
             );
             assert!(
                 !outcome.stderr.contains(OPEN_CATEGORY)
-                    && !outcome.stderr.contains(UNREADABLE_CATEGORY),
-                "缺列 {table}.{column} 应归结构缺失：{}",
+                    && !outcome.stderr.contains(UNREADABLE_CATEGORY)
+                    && !outcome.stderr.contains(MISSING_TABLE_CATEGORY),
+                "缺列 {table}.{column} 应归结构缺失（缺列）而非缺表/打不开/读不出来：{}",
                 outcome.stderr
             );
             assert_startup_excerpt_logged(&outcome, &[path_text.as_str()]);
@@ -1680,6 +1701,7 @@ async fn ac3_startup_failures_exit_before_listening_and_do_not_fall_back_to_stat
     let missing_table_text = missing_table_db.to_string_lossy().into_owned();
     let missing_path_text = missing_path.to_string_lossy().into_owned();
 
+    let missing_table_phrase_text = missing_table_phrase("agents");
     let cases: Vec<(&str, Vec<&str>, Vec<String>)> = vec![
         (
             missing_path_text.as_str(),
@@ -1693,7 +1715,10 @@ async fn ac3_startup_failures_exit_before_listening_and_do_not_fall_back_to_stat
         ),
         (
             missing_table_text.as_str(),
-            vec!["GATEWAY_KEYS_SQLITE_PATH", SCHEMA_CATEGORY, "agents"],
+            vec![
+                "GATEWAY_KEYS_SQLITE_PATH",
+                missing_table_phrase_text.as_str(),
+            ],
             vec![missing_table_text.clone()],
         ),
     ];

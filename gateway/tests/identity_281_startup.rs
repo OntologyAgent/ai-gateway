@@ -2,10 +2,11 @@
 //!
 //! 覆盖：
 //! - AC-6：身份库打不开（路径不存在、目录）、读不出（非 SQLite 文件与 WAL 缺 -wal/-shm 且目录不可写，
-//!   按基线实现均为 Unreadable 文案；设计 §四表格「非 SQLite 文件」归类为文档勘误，见需求设计QA 裁定
-//!   https://github.com/OntologyAgent/ai-gateway/issues/281#issuecomment-8287645159 与产品总监确认
-//!   8287184139 I）、8 张必需表逐表缺失、每表代表必需列缺失、存储类型 redis/非法值、
-//!   sqlite 缺/空白路径：全部退出码 2、stderr 含配置项名或表名且不含路径/密钥/文件内容、不监听；
+//!   按 #309 设计均为「读不出来」文案 A2；原 281 设计 §四表格「非 SQLite 文件」归类为文档勘误，
+//!   见需求设计QA 裁定 https://github.com/OntologyAgent/ai-gateway/issues/281#issuecomment-8287645159 与
+//!   产品总监确认 8287184139 I；#309 设计 `docs/design/309-启动失败原因归类与文案.md` 定稿 A2/A3）、
+//!   8 张必需表逐表缺失、每表代表必需列缺失（A3 缺表点名表、缺列点名 `表.列`）、存储类型 redis/非法值、
+//!   sqlite 缺/空白路径：全部退出码 2、stderr 只含配置项名或固定表/列名且不含路径/密钥/文件内容、不监听；
 //!   合法库、缺可选列的旧库可启动并处理请求（空库不算启动失败，全部按未知密钥拒绝）；
 //! - AC-2（A）：签发预览与应用的 `key.create` 对「服务账号 + Agent」拒绝、零落库、无明文，
 //!   既有「带用户/无团队」错误文案不变，合法「服务账号 + 项目」预览放行。
@@ -32,7 +33,7 @@ const AUTH_ANTHROPIC_BODY: &str =
     r#"{"type":"error","error":{"type":"authentication_error","message":"invalid gateway token"}}"#;
 
 const OPEN_ERROR: &str = "GATEWAY_KEYS_SQLITE_PATH cannot be opened as a read-only SQLite database";
-const UNREADABLE_ERROR: &str = "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (for a WAL database this usually means the -wal/-shm files are absent and the directory is not writable)";
+const UNREADABLE_ERROR: &str = "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (the database may be locked, corrupted or truncated, may not be a valid SQLite database, or a read failed with an I/O or read-only error; for a WAL database this also happens when the -wal/-shm files are absent and the directory is not writable)";
 
 const FULL_TABLES: [(&str, &str); 8] = [
     (
@@ -414,8 +415,8 @@ async fn ac6_startup_refuses_unreadable_or_incompatible_keys_store() {
         &[dir_text.as_str(), dir_marker.as_str()],
     );
 
-    // 非 SQLite 文件：基线实现 connect 成功后首个 SELECT sqlite_master 失败归 Unreadable
-    // （设计 §四表格该格为文档勘误；需求设计QA 裁定 8287645159，按现有实现与确认 8287184139 I 不改文案）。
+    // 非 SQLite 文件：连接建立后首个 SELECT sqlite_master 失败归 Unreadable；
+    // #309 设计定稿 A2 文案（原 281 设计 §四表格该格为文档勘误，需求设计QA 裁定 8287645159）。
     let garbage_path = root.path.join("not-a-db-281.db");
     let garbage_sentinel = "not-a-sqlite-database-agw281-sentinel";
     std::fs::write(&garbage_path, garbage_sentinel).expect("write garbage db");
@@ -450,24 +451,31 @@ async fn ac6_startup_refuses_unreadable_or_incompatible_keys_store() {
     );
     drop(_lock);
 
-    // 8 张必需表逐表缺失 + 每表一个必需列缺失：stderr 指明对应表名，不含库路径。
+    // 8 张必需表逐表缺失 + 每表一个必需列缺失：#309 设计 A3 区分缺表（点名表）与缺列（点名 `表.列`），
+    // 不含库路径、读不出来文案或底层错误原文。
     let base_db = root.path.join("base.db");
     write_db(&base_db, &FULL_TABLES, VALID_SEED, None, false).await;
 
-    // 文件无读取权限 → Open 文案（非 root 运行环境；CI 与测试机均非 root）。
+    // 文件无读取权限 → Open 文案（非 root 运行环境；root/特权环境打印可见 SKIP，不假通过）。
     let noperm_path = root.path.join("no-perm-281.db");
     std::fs::copy(&base_db, &noperm_path).expect("copy base db");
     std::fs::set_permissions(&noperm_path, std::fs::Permissions::from_mode(0o000))
         .expect("chmod 000");
     let noperm_text = noperm_path.to_string_lossy().into_owned();
-    assert_refused(
-        &[
-            ("GATEWAY_KEYS_STORE", "sqlite"),
-            ("GATEWAY_KEYS_SQLITE_PATH", noperm_text.as_str()),
-        ],
-        &[OPEN_ERROR],
-        &[noperm_text.as_str()],
-    );
+    if std::fs::read(&noperm_path).is_ok() {
+        eprintln!(
+            "SKIP(#281 无读取权限文件): 当前以 root/特权运行，chmod 000 仍可读，样本无法构造"
+        );
+    } else {
+        assert_refused(
+            &[
+                ("GATEWAY_KEYS_STORE", "sqlite"),
+                ("GATEWAY_KEYS_SQLITE_PATH", noperm_text.as_str()),
+            ],
+            &[OPEN_ERROR],
+            &[noperm_text.as_str()],
+        );
+    }
     let _ = std::fs::set_permissions(&noperm_path, std::fs::Permissions::from_mode(0o644));
     for (table, column) in REQUIRED_TABLES {
         let table_copy = root.path.join(format!("missing-table-{table}.db"));
@@ -479,15 +487,14 @@ async fn ac6_startup_refuses_unreadable_or_incompatible_keys_store() {
             .expect("drop table");
         pool.close().await;
         let path_text = table_copy.to_string_lossy().into_owned();
-        let expected =
-            format!("GATEWAY_KEYS_SQLITE_PATH is missing a required table or column in `{table}`");
+        let expected = format!("GATEWAY_KEYS_SQLITE_PATH is missing a required table `{table}`");
         assert_refused(
             &[
                 ("GATEWAY_KEYS_STORE", "sqlite"),
                 ("GATEWAY_KEYS_SQLITE_PATH", path_text.as_str()),
             ],
             &[expected.as_str()],
-            &[path_text.as_str()],
+            &[path_text.as_str(), UNREADABLE_ERROR, OPEN_ERROR],
         );
 
         let column_copy = root
@@ -503,13 +510,15 @@ async fn ac6_startup_refuses_unreadable_or_incompatible_keys_store() {
         .expect("drop column");
         pool.close().await;
         let path_text = column_copy.to_string_lossy().into_owned();
+        let expected =
+            format!("GATEWAY_KEYS_SQLITE_PATH is missing a required column `{table}.{column}`");
         assert_refused(
             &[
                 ("GATEWAY_KEYS_STORE", "sqlite"),
                 ("GATEWAY_KEYS_SQLITE_PATH", path_text.as_str()),
             ],
             &[expected.as_str()],
-            &[path_text.as_str()],
+            &[path_text.as_str(), UNREADABLE_ERROR, OPEN_ERROR],
         );
     }
 }

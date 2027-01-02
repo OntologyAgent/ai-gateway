@@ -56,54 +56,10 @@ def _key_row(key_id: str) -> tuple[dict | None, str | None]:
 
 
 def _key_rotate_snapshot(key_id: str) -> tuple[dict | None, dict | None, str | None]:
-    """轮换预填：同一连接读旧密钥行与新身份模型映射；缺到期列或旧身份模型失败关闭。"""
-    main = _admin()
-    path = main.KEYS_DB or ""
-    if not path or not Path(path).exists():
-        return None, None, "管理面没有接身份库"
-    try:
-        conn = _ro(path)
-        try:
-            cols = main._optional_columns(
-                conn,
-                "virtual_keys",
-                (
-                    "key_prefix",
-                    "expires_at",
-                    "default_project_id",
-                    "default_application_id",
-                    "default_tool_id",
-                    "user_id",
-                    "team_id",
-                    "organization_id",
-                    "agent_id",
-                    "is_service_account",
-                    "project_id",
-                    "blocked",
-                    "tenant_id",
-                ),
-            )
-            extra = "".join(", " + column for column in cols)
-            row = conn.execute(
-                "SELECT id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
-            ).fetchone()
-            status_maps = main._load_key_status_maps(conn)
-            missing: list[str] = []
-            if status_maps is None:
-                from server.usage import routes as usage_routes
+    """轮换预填快照：读取与失败关闭口径由 server.core.key_rotation 共用（#209）。"""
+    from server.core import key_rotation
 
-                missing = list(usage_routes._missing_identity_model(main, conn)) or ["organizations"]
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return None, None, "身份库读不了（%s）" % type(exc).__name__
-    if "expires_at" not in cols:
-        return None, None, "密钥库没有到期列，不能轮换（先给 virtual_keys 补 expires_at 列并重启网关）"
-    if row is None:
-        return None, None, None
-    if status_maps is None:
-        return None, None, _identity_model_not_ready_error(missing)
-    return dict(row), status_maps, None
+    return key_rotation.load_rotate_snapshot(_admin(), key_id, connect=_ro)
 
 
 def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
@@ -112,16 +68,9 @@ def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
 
 
 def _key_rotate_status_reason(status: str, row: dict) -> str:
-    """非 active 密钥的拒绝原因：保留既有三类措辞，其余复用列表状态文案。"""
-    if status == "revoked":
-        return "这把密钥已停用或吊销，不能轮换"
-    if status == "blocked":
-        return "这把密钥已被临时封禁，解封后才能轮换"
-    if status == "expired":
-        return "这把密钥已经过期（%s），不能轮换" % str(row.get("expires_at") or "")
-    from server.chat.tools import STATUS_TEXT
+    from server.core import key_rotation
 
-    return "这把密钥当前状态为「%s」，不能轮换" % STATUS_TEXT.get(status, status)
+    return key_rotation.rotate_status_reason(status, row)
 
 
 def _past_iso(value: str) -> bool:

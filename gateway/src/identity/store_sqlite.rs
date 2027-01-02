@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
@@ -19,17 +20,22 @@ use super::port::{
 use super::KeyResolver;
 use crate::schema::OptionalColumns;
 
-/// 启动阶段的失败：库打不开、读不出来，或缺表 / 缺列。
+/// 探测连接显式忙等待超时：与 sqlx 默认值及 `schema.rs` 探针一致。
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 启动阶段的失败：库打不开、读不出来，或缺必需表 / 缺必需列。
 ///
-/// 文案只含**本适配器自己的变量名**与表名，不含路径。
+/// 文案只含**本适配器自己的变量名**与静态表名/列名，不含路径或底层错误原文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqliteStartupError {
-    /// 连接建不起来：文件不存在、不是 SQLite、无权限。
+    /// 连接建不起来：路径不存在、是目录、无权限。
     Open,
-    /// 连接建起来了但读不出来。
+    /// 连接建起来了但读不出来：锁等待超时、损坏或截断、非有效 SQLite、IO 或只读异常、WAL 缺旁路。
     Unreadable,
-    /// 能读，但缺表或缺列。
-    Schema(&'static str),
+    /// 能读，但缺必需表。
+    MissingTable(&'static str),
+    /// 能读，但缺必需列。
+    MissingColumn(&'static str, &'static str),
 }
 
 impl fmt::Display for SqliteStartupError {
@@ -39,17 +45,21 @@ impl fmt::Display for SqliteStartupError {
                 "GATEWAY_KEYS_SQLITE_PATH cannot be opened as a read-only SQLite database",
             ),
             Self::Unreadable => f.write_str(
-                "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (for a WAL database this usually means the -wal/-shm files are absent and the directory is not writable)",
+                "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (the database may be locked, corrupted or truncated, may not be a valid SQLite database, or a read failed with an I/O or read-only error; for a WAL database this also happens when the -wal/-shm files are absent and the directory is not writable)",
             ),
-            Self::Schema(table) => write!(
+            Self::MissingTable(table) => write!(
                 f,
-                "GATEWAY_KEYS_SQLITE_PATH is missing a required table or column in `{table}`"
+                "GATEWAY_KEYS_SQLITE_PATH is missing a required table `{table}`"
+            ),
+            Self::MissingColumn(table, column) => write!(
+                f,
+                "GATEWAY_KEYS_SQLITE_PATH is missing a required column `{table}.{column}`"
             ),
         }
     }
 }
 
-/// 启动探测：每张必需表各做一次零行查询。缺表或缺列 → [`SqliteStartupError::Schema`]。
+/// 启动探测：每张必需表各做一次零行查询；失败后复核结构元数据归类（见 [`SqliteKeyStore::probe_schema`]）。
 const REQUIRED_QUERIES: [(&str, &str); 8] = [
     (
         "virtual_keys",
@@ -179,7 +189,8 @@ impl SqliteKeyStore {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .read_only(true)
-            .create_if_missing(false);
+            .create_if_missing(false)
+            .busy_timeout(BUSY_TIMEOUT);
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)
@@ -191,9 +202,79 @@ impl SqliteKeyStore {
         })
     }
 
-    /// 可选列探测，逐列各探一次零行查询。缺列不报错。
-    pub async fn probe_optional_columns(&mut self) {
+    /// 读取表的列名元数据；元数据本身读不出来（锁、损坏、虚拟表构造失败等）归读不出来。
+    async fn table_columns(&self, table: &str) -> Result<Vec<String>, SqliteStartupError> {
+        sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info(?1)")
+            .bind(table)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| SqliteStartupError::Unreadable)
+    }
+
+    /// 必需表探测失败后的结构复核：不解析驱动错误文案，只认只读元数据。
+    ///
+    /// 返回 `Ok(None)` 表示元数据齐全（探测失败仍归读不出来）；元数据查询本身失败也归读不出来。
+    async fn required_metadata_problem(
+        &self,
+        table: &'static str,
+    ) -> Result<Option<SqliteStartupError>, ()> {
+        let exists = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        )
+        .bind(table)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| ())?
+            > 0;
+        if !exists {
+            return Ok(Some(SqliteStartupError::MissingTable(table)));
+        }
+        let present = self.table_columns(table).await.map_err(|_| ())?;
+        let declared = REQUIRED_TABLES
+            .iter()
+            .find(|entry| entry.name == table)
+            .ok_or(())?;
+        for column in declared.columns {
+            if !present.iter().any(|name| name == *column) {
+                return Ok(Some(SqliteStartupError::MissingColumn(table, column)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 元数据确认列存在时跑一次零行查询：查询失败是读错误，不能当作缺列吞掉。
+    async fn optional_column_available(
+        &self,
+        table: &'static str,
+        column: &'static str,
+        metadata_columns: &[String],
+    ) -> Result<bool, SqliteStartupError> {
+        if !metadata_columns.iter().any(|name| name == column) {
+            return Ok(false);
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {column} FROM {table} LIMIT 0"
+        )))
+        .fetch_optional(&self.pool)
+        .await
+        .map(|_| true)
+        .map_err(|_| SqliteStartupError::Unreadable)
+    }
+
+    async fn probe_table_optional_column(
+        &self,
+        table: &'static str,
+        column: &'static str,
+    ) -> Result<bool, SqliteStartupError> {
+        let metadata_columns = self.table_columns(table).await?;
+        self.optional_column_available(table, column, &metadata_columns)
+            .await
+    }
+
+    /// 可选列探测：真缺可选列仍按缺席（旧库兼容）；元数据不可读或列存在但查询失败归读不出来并启动失败。
+    pub async fn probe_optional_columns(&mut self) -> Result<(), SqliteStartupError> {
         let mut columns = OptionalColumns::default();
+        let key_metadata = self.table_columns("virtual_keys").await?;
         let slots = [
             &mut columns.default_project_id,
             &mut columns.default_application_id,
@@ -203,40 +284,38 @@ impl SqliteKeyStore {
             &mut columns.blocked,
         ];
         for (slot, (column, _)) in slots.into_iter().zip(OPTIONAL_KEY_COLUMNS.iter()) {
-            let exists = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT {column} FROM virtual_keys LIMIT 0"
-            )))
-            .fetch_optional(&self.pool)
-            .await
-            .is_ok();
-            *slot = exists;
+            *slot = self
+                .optional_column_available("virtual_keys", column, &key_metadata)
+                .await?;
         }
-        columns.team_models = sqlx::query("SELECT models FROM teams LIMIT 0")
-            .fetch_optional(&self.pool)
-            .await
-            .is_ok();
-        columns.project_models = sqlx::query("SELECT models FROM projects LIMIT 0")
-            .fetch_optional(&self.pool)
-            .await
-            .is_ok();
-        columns.org_models = sqlx::query("SELECT models FROM organizations LIMIT 0")
-            .fetch_optional(&self.pool)
-            .await
-            .is_ok();
+        columns.team_models = self.probe_table_optional_column("teams", "models").await?;
+        columns.project_models = self
+            .probe_table_optional_column("projects", "models")
+            .await?;
+        columns.org_models = self
+            .probe_table_optional_column("organizations", "models")
+            .await?;
         self.optional_columns = columns;
+        Ok(())
     }
 
     /// 启动探测：先确认库能读，再逐表零行查询确认表与必需列齐全。
+    ///
+    /// 逐表查询失败后按只读结构元数据复核归类：元数据不可读或齐全仍失败归读不出来；
+    /// 确认缺表/缺列才报结构不对并点第一个缺失项，不解析驱动错误文案。
     pub async fn probe_schema(&self) -> Result<(), SqliteStartupError> {
         sqlx::query("SELECT count(*) FROM sqlite_master")
             .fetch_optional(&self.pool)
             .await
             .map_err(|_| SqliteStartupError::Unreadable)?;
         for (table, sql) in REQUIRED_QUERIES {
-            sqlx::query(sql)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|_| SqliteStartupError::Schema(table))?;
+            if sqlx::query(sql).fetch_optional(&self.pool).await.is_ok() {
+                continue;
+            }
+            match self.required_metadata_problem(table).await {
+                Ok(Some(problem)) => return Err(problem),
+                Ok(None) | Err(()) => return Err(SqliteStartupError::Unreadable),
+            }
         }
         Ok(())
     }
@@ -487,7 +566,7 @@ impl SqliteKeyResolver {
     pub async fn open(path: &Path) -> Result<(Self, OptionalColumns), SqliteStartupError> {
         let mut store = SqliteKeyStore::open_read_only(path).await?;
         store.probe_schema().await?;
-        store.probe_optional_columns().await;
+        store.probe_optional_columns().await?;
         let optional_columns = store.optional_columns;
         Ok((Self::new(store), optional_columns))
     }
@@ -497,33 +576,118 @@ impl SqliteKeyResolver {
 mod tests {
     use super::*;
 
-    #[test]
-    fn startup_error_names_own_variable_and_table_only() {
-        let open = SqliteStartupError::Open.to_string();
-        assert!(open.contains("GATEWAY_KEYS_SQLITE_PATH"), "{open}");
-        assert!(!open.contains("GATEWAY_KEYS_DB"), "{open}");
-        let schema = SqliteStartupError::Schema("users").to_string();
-        assert!(
-            schema.contains("GATEWAY_KEYS_SQLITE_PATH") && schema.contains("users"),
-            "{schema}"
-        );
+    // 启动失败三类文案（#309 设计 A1/A2/A3）：只含配置项名与静态表/列名。
+    const OPEN_ERROR: &str =
+        "GATEWAY_KEYS_SQLITE_PATH cannot be opened as a read-only SQLite database";
+    const UNREADABLE_ERROR: &str = "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (the database may be locked, corrupted or truncated, may not be a valid SQLite database, or a read failed with an I/O or read-only error; for a WAL database this also happens when the -wal/-shm files are absent and the directory is not writable)";
+
+    /// 失败路径也要自清临时库文件。
+    struct RemoveFileOnDrop(PathBuf);
+
+    impl Drop for RemoveFileOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 
-    #[test]
-    fn unreadable_error_is_distinct_from_schema_error() {
-        let unreadable = SqliteStartupError::Unreadable.to_string();
+    async fn drop_table(path: &Path, table: &str) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .expect("open fixture");
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
+            .await
+            .expect("drop table");
+        pool.close().await;
+    }
+
+    async fn drop_column(path: &Path, table: &str, column: &str) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .expect("open fixture");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} DROP COLUMN {column}"
+        )))
+        .execute(&pool)
+        .await
+        .expect("drop column");
+        pool.close().await;
+    }
+
+    /// 走公开入口 `open` 取失败文案，不依赖错误枚举的内部形状。
+    async fn open_error_text(path: &Path) -> String {
+        match SqliteKeyResolver::open(path).await {
+            Ok(_) => panic!("must fail: {}", path.display()),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_error_names_own_variable_and_table_only() {
+        let open = SqliteStartupError::Open.to_string();
+        assert_eq!(open, OPEN_ERROR);
+        assert!(open.contains("GATEWAY_KEYS_SQLITE_PATH"), "{open}");
+        assert!(!open.contains("GATEWAY_KEYS_DB"), "{open}");
+
+        let path = attribution_db(&[], None).await;
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "users").await;
+        let schema = open_error_text(&path).await;
+        assert_eq!(
+            schema,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `users`"
+        );
+        assert!(!schema.contains("GATEWAY_KEYS_DB"), "{schema}");
+    }
+
+    /// A2 文案不得出现缺表/缺列提示。
+    ///
+    /// 已审定稿 A2 含 `writable`（内含子串 `table`），不能用裸子串禁止；改为词边界语义检查：
+    /// 独立词 `table`/`tables`/`column`/`columns` 与 `missing` 均不得出现，`writable` 不命中。
+    fn contains_missing_schema_hint(text: &str) -> bool {
+        let lower = text.to_lowercase();
+        if lower.contains("missing") {
+            return true;
+        }
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| matches!(token, "table" | "tables" | "column" | "columns"))
+    }
+
+    #[tokio::test]
+    async fn unreadable_error_is_distinct_from_schema_error() {
+        let garbage = std::env::temp_dir().join(format!(
+            "aigateway-309-garbage-{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _garbage_guard = RemoveFileOnDrop(garbage.clone());
+        std::fs::write(&garbage, "agw-309-not-a-sqlite-sentinel").expect("write garbage");
+
+        let unreadable = open_error_text(&garbage).await;
+        assert_eq!(unreadable, UNREADABLE_ERROR);
         assert!(
             unreadable.contains("GATEWAY_KEYS_SQLITE_PATH"),
             "{unreadable}"
         );
         assert!(unreadable.contains("cannot be read"), "{unreadable}");
-        assert!(
-            !unreadable.contains("missing a required table"),
-            "{unreadable}"
+        assert!(!contains_missing_schema_hint(&unreadable), "{unreadable}");
+        assert!(!unreadable.contains("cannot be opened"), "{unreadable}");
+
+        let path = attribution_db(&[], None).await;
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "users").await;
+        let schema = open_error_text(&path).await;
+        assert_eq!(
+            schema,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `users`"
         );
-        let schema = SqliteStartupError::Schema("users").to_string();
-        assert!(schema.contains("missing a required table"), "{schema}");
         assert!(!schema.contains("cannot be read"), "{schema}");
+        assert!(!schema.contains("cannot be opened"), "{schema}");
+        assert_ne!(unreadable, schema);
     }
 
     use crate::identity::key_hash;
@@ -763,22 +927,20 @@ mod tests {
     #[tokio::test]
     async fn probe_schema_rejects_missing_required_table_or_column() {
         let path = attribution_db(&[], None).await;
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().filename(&path))
-            .await
-            .expect("open fixture");
-        sqlx::query("DROP TABLE agents")
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-        let err = match SqliteKeyResolver::open(&path).await {
-            Ok(_) => panic!("must fail"),
-            Err(err) => err,
-        };
-        assert_eq!(err, SqliteStartupError::Schema("agents"));
-        let _ = std::fs::remove_file(path);
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "agents").await;
+        assert_eq!(
+            open_error_text(&path).await,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `agents`"
+        );
+
+        let column_path = attribution_db(&[], None).await;
+        let _column_guard = RemoveFileOnDrop(column_path.clone());
+        drop_column(&column_path, "agents", "kill_switch").await;
+        assert_eq!(
+            open_error_text(&column_path).await,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required column `agents.kill_switch`"
+        );
     }
 }
 

@@ -66,7 +66,7 @@ BUDGET_FIELDS = {
 }
 KEY_WHITELIST = {
     "id", "subject_id", "enabled", "user_id", "organization_id", "team_id",
-    "project_id", "agent_id", "is_service_account", "status",
+    "project_id", "agent_id", "is_service_account", "status", "status_text",
 }
 
 ALL_TEAMS = {"tm-a1", "tm-a2", "tm-b1", "tm-b2", "tm-c1", "tm-free", "tm-ghost-org"}

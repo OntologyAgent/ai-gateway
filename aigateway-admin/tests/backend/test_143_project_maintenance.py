@@ -1467,6 +1467,11 @@ class ProjectMaintenance143Tests(PortalTestBase):
             json={"ops": [{"op": "project.disable", "id": "p-c"}], "reason": "跨团队停用"},
         )
         self.assertEqual(other_team_disable.status_code, 403, other_team_disable.text)
+        # #142 C3：非组织管理员 project.disable/delete 对同组织其他团队既有项目与不存在项目统一同句文案。
+        self.assertEqual(other_team_disable.json().get("error"), "forbidden")
+        self.assertEqual(other_team_disable.json().get("action"), "project.write")
+        self.assertEqual(other_team_disable.json().get("reason"), "out_of_scope")
+        self.assertEqual(other_team_disable.json().get("message"), "只能操作所属组织下的项目。")
         self.assertEqual(main._plans, {}, "跨范围被拒不签发计划令牌")
 
         # 组织成员（只读）：可看展示范围，写操作直接拒绝零变化
@@ -1483,6 +1488,11 @@ class ProjectMaintenance143Tests(PortalTestBase):
             json={"ops": [{"op": "project.delete", "id": "p-a"}], "reason": "只读成员删"},
         )
         self.assertEqual(member_delete.status_code, 403, member_delete.text)
+        # #142 C3：非组织管理员 project.disable/delete 跨团队与不存在统一同句文案。
+        self.assertEqual(member_delete.json().get("error"), "forbidden")
+        self.assertEqual(member_delete.json().get("action"), "project.write")
+        self.assertEqual(member_delete.json().get("reason"), "out_of_scope")
+        self.assertEqual(member_delete.json().get("message"), "只能操作所属组织下的项目。")
         self.assertEqual(self._project_delete_probe("p-a"), before)
 
         # 无项目写权限账号：可读、写操作被拒且零变化（含直接提交 key.create）

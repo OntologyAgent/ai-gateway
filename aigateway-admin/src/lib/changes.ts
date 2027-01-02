@@ -81,8 +81,9 @@ export type ChangeDiffEntry = {
   diff?: Record<string, [unknown, unknown]>;
   before?: Record<string, unknown> | null;
   after?: Record<string, unknown> | null;
-  /** #481：组织删除成功审计的删除前快照与成员关系影响面（新格式；旧审计行无这些字段）。 */
-  snapshot?: OrgDeleteSnapshot;
+  /** #484 团队删除 / #481 组织删除成功审计保留的改前快照（团队快照不含 tenant_id）；旧审计行没有这个键。 */
+  snapshot?: Record<string, unknown>;
+  /** #481：组织删除成功审计的成员关系影响面。 */
   member_impact?: MemberImpact;
   /** #481：预览时的组织删除影响清单。 */
   org_delete?: OrgDeleteInfo;

@@ -99,8 +99,11 @@ export function TeamDetail() {
   useEffect(() => { loadMemberQuotas(); }, [loadMemberQuotas]);
 
   const errorText = identityErrorText(error?.code);
+  const errorTitle = errorText ? errorText[0] : "读取团队详情失败";
+  const errorDescription = errorText ? errorText[1] : (error?.message ?? "");
+
   if (loading && !data) return <TableState kind="loading" title="读取团队详情…" />;
-  if (error || !data) return (<TableState kind="error" title={errorText ? errorText[0] : "读取团队详情失败"} description={errorText ? errorText[1] : (error?.message ?? "")} detail={error?.message ?? ""} onRetry={load} />);
+  if (error || !data) return (<TableState kind="error" title={errorTitle} description={errorDescription} detail={error?.message ?? errorDescription} onRetry={load} />);
   const { team } = data;
   const orgLabel = team.organization_name || team.organization_id || "独立团队";
   const canWriteTeam = canManageTeam(permissions);

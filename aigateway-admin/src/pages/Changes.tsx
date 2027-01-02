@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
-import { fetchChanges, type ChangeDiffEntry, type ChangeRecord } from "@/lib/changes";
+import { fetchChanges, type ChangeDiffEntry, type ChangeRecord, type OrgDeleteSnapshot } from "@/lib/changes";
 import { changedFields, fieldLabel, formatValue, operationLabel } from "@/components/app/changeFormat";
 import { cn } from "@/lib/utils";
 
@@ -188,12 +188,12 @@ function diffPairs(change: ChangeDiffEntry): DiffPair[] {
 
 /** #481：组织删除成功审计的删除前快照与成员关系影响面（旧审计行无这些字段，仍按 diff 展示）。 */
 function OrgDeleteSnapshotPanel({ changes }: { changes: ChangeDiffEntry[] }) {
-  const entries = changes.filter((change) => change.snapshot || change.member_impact);
+  const entries = changes.filter((change) => change.op === "org.delete" && (change.snapshot || change.member_impact));
   if (entries.length === 0) return null;
   return (
     <div className="space-y-2.5">
       {entries.map((change) => {
-        const snapshot = change.snapshot;
+        const snapshot = change.snapshot as OrgDeleteSnapshot | undefined;
         const impact = change.member_impact;
         return (
           <div key={change.op + change.id}>
@@ -249,11 +249,11 @@ function OrgDeleteSnapshotPanel({ changes }: { changes: ChangeDiffEntry[] }) {
   );
 }
 
-/** 改前改后：只有关键字段的差异，字段旧值划掉、新值在后。 */
+/** 改前改后：只有关键字段的差异，字段旧值划掉、新值在后；团队删除带改前快照时按同一套字段标签展示。 */
 function DiffPanel({ changes }: { changes: ChangeDiffEntry[] }) {
   const withDiff = changes
     .map((change) => ({ change, pairs: diffPairs(change) }))
-    .filter((item) => item.pairs.length > 0);
+    .filter((item) => item.pairs.length > 0 || (item.change.op === "team.delete" && Boolean(item.change.snapshot)));
   if (withDiff.length === 0) {
     return (
       <p className="text-[length:var(--text-table)] text-faint">这条记录没有存改前改后（审计补全之前的记录只存了操作内容）。</p>
@@ -267,18 +267,32 @@ function DiffPanel({ changes }: { changes: ChangeDiffEntry[] }) {
             {operationLabel(change.op)}
             <b className="ml-2 font-mono text-[length:var(--text-mono)] text-ink-2">{change.id}</b>
           </div>
-          <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
-            {pairs.map(({ field, before, after }) => (
-              <Fragment key={field}>
-                <dt className="text-[length:var(--text-table)] text-muted-foreground">{fieldLabel(field, change.op)}</dt>
-                <dd className="break-all font-mono text-[length:var(--text-mono)] tabular-nums">
-                  <span className="text-faint line-through decoration-faint/60">{formatValue(field, before, change.op)}</span>
-                  <span className="mx-1.5 text-faint">→</span>
-                  <span className="text-ink-2">{formatValue(field, after, change.op)}</span>
-                </dd>
-              </Fragment>
-            ))}
-          </dl>
+          {pairs.length > 0 ? (
+            <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
+              {pairs.map(({ field, before, after }) => (
+                <Fragment key={field}>
+                  <dt className="text-[length:var(--text-table)] text-muted-foreground">{fieldLabel(field, change.op)}</dt>
+                  <dd className="break-all font-mono text-[length:var(--text-mono)] tabular-nums">
+                    <span className="text-faint line-through decoration-faint/60">{formatValue(field, before, change.op)}</span>
+                    <span className="mx-1.5 text-faint">→</span>
+                    <span className="text-ink-2">{formatValue(field, after, change.op)}</span>
+                  </dd>
+                </Fragment>
+              ))}
+            </dl>
+          ) : null}
+          {change.op === "team.delete" && change.snapshot ? (
+            <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
+              {Object.entries(change.snapshot)
+                .filter(([field]) => field !== "id")
+                .map(([field, value]) => (
+                  <Fragment key={field}>
+                    <dt className="text-[length:var(--text-table)] text-muted-foreground">{fieldLabel(field, change.op)}</dt>
+                    <dd className="break-all font-mono text-[length:var(--text-mono)]">{formatValue(field, value, change.op)}</dd>
+                  </Fragment>
+                ))}
+            </dl>
+          ) : null}
         </div>
       ))}
     </div>
@@ -374,7 +388,7 @@ export function Changes() {
                 const open = expanded.has(row.change_id);
                 const hasDiff = (row.changes ?? []).some((change) => diffPairs(change).length > 0);
                 const hasSnapshot = (row.changes ?? []).some(
-                  (change) => Boolean(change.snapshot) || Boolean(change.member_impact),
+                  (change) => change.op === "org.delete" && (Boolean(change.snapshot) || Boolean(change.member_impact)),
                 );
                 const expandable = hasDiff || hasSnapshot;
                 return (

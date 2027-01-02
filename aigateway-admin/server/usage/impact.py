@@ -96,23 +96,13 @@ def _org_ids(report: dict) -> list[str]:
     return sorted(ids)
 
 
-def team_member_affected_orgs(report: dict) -> list[str]:
-    """团队成员变更涉及哪些组织：按改前/改后的团队编号只读身份库 teams.organization_id。
+TEAM_MEMBER_OPS = ("team.member.upsert", "team.member.remove")
+TEAM_LIFECYCLE_OPS = ("team.upsert", "team.disable", "team.enable", "team.delete")
 
-    只对 team.member.upsert / team.member.remove 生效；独立团队、身份库没接或读不了返回空列表（失败关闭）。
-    """
+
+def _team_orgs_by_ids(team_ids: set[str]) -> list[str]:
+    """只读身份库解析团队所属组织；独立团队、身份库没接或读不了返回空列表（失败关闭）。"""
     main = _main()
-    team_ids: set[str] = set()
-    for change in report.get("changes", []):
-        if str(change.get("op", "")) not in ("team.member.upsert", "team.member.remove"):
-            continue
-        row = change.get("before") or change.get("after") or {}
-        team_id = row.get("team_id")
-        if not team_id:
-            raw = str(change.get("id") or "")
-            team_id = raw.rsplit("@", 1)[1] if "@" in raw else ""
-        if team_id:
-            team_ids.add(str(team_id))
     if not team_ids or not main.KEYS_DB or not Path(main.KEYS_DB).exists():
         return []
     placeholders = ",".join("?" for _ in team_ids)
@@ -130,17 +120,54 @@ def team_member_affected_orgs(report: dict) -> list[str]:
     return sorted({str(row[0]) for row in rows if row and row[0]})
 
 
-def team_member_preview_affected_orgs(ops: list) -> list[str] | None:
-    """预览文档发送前预填的 affected_orgs：仅当 ops 含团队成员写操作时返回列表，否则 None（不改既有口径）。
+def team_member_affected_orgs(report: dict) -> list[str]:
+    """团队成员变更涉及哪些组织：按改前/改后的团队编号只读身份库 teams.organization_id。
 
-    团队所属组织按 ops 里的 team_id 只读身份库解析；同批其他组织类操作按既有 org.* 规则并入。
+    只对 team.member.upsert / team.member.remove 生效；独立团队、身份库没接或读不了返回空列表（失败关闭）。
     """
-    team_member = any(
-        isinstance(op, dict)
-        and str(op.get("op") or "") in ("team.member.upsert", "team.member.remove")
+    team_ids: set[str] = set()
+    for change in report.get("changes", []):
+        if str(change.get("op", "")) not in TEAM_MEMBER_OPS:
+            continue
+        row = change.get("before") or change.get("after") or {}
+        team_id = row.get("team_id")
+        if not team_id:
+            raw = str(change.get("id") or "")
+            team_id = raw.rsplit("@", 1)[1] if "@" in raw else ""
+        if team_id:
+            team_ids.add(str(team_id))
+    return _team_orgs_by_ids(team_ids)
+
+
+def team_lifecycle_affected_orgs(report: dict) -> list[str]:
+    """团队生命周期变更涉及哪些组织：从报告改前/改后的团队行取 organization_id。
+
+    仅对 team.upsert / team.disable / team.enable / team.delete 生效；迁移取前后两组织并集，
+    独立团队或报告未解析到组织的不计。
+    """
+    ids: set[str] = set()
+    for change in report.get("changes", []):
+        if str(change.get("op", "")) not in TEAM_LIFECYCLE_OPS:
+            continue
+        for side in ("before", "after"):
+            row = change.get(side)
+            if isinstance(row, dict) and row.get("organization_id"):
+                ids.add(str(row["organization_id"]))
+    return sorted(ids)
+
+
+def team_preview_affected_orgs(ops: list) -> list[str] | None:
+    """预览文档发送前预填的 affected_orgs：仅当 ops 含团队成员写操作或团队生命周期写操作时返回列表，否则 None。
+
+    团队所属组织按 ops 里的团队编号只读身份库解析（新建与迁移的目标组织待预览报告出来后由
+    报告改前/改后行补齐）；同批其他组织类操作按既有 org.* 规则并入。
+    """
+    relevant = [
+        op
         for op in ops
-    )
-    if not team_member:
+        if isinstance(op, dict) and str(op.get("op") or "") in (*TEAM_MEMBER_OPS, *TEAM_LIFECYCLE_OPS)
+    ]
+    if not relevant:
         return None
     report = {
         "changes": [
@@ -149,7 +176,16 @@ def team_member_preview_affected_orgs(ops: list) -> list[str] | None:
             if isinstance(op, dict)
         ]
     }
-    return sorted(set(_org_ids(report)) | set(team_member_affected_orgs(report)))
+    lifecycle_team_ids = {
+        str(op.get("id"))
+        for op in relevant
+        if str(op.get("op") or "") in TEAM_LIFECYCLE_OPS and op.get("id")
+    }
+    return sorted(
+        set(_org_ids(report))
+        | set(team_member_affected_orgs(report))
+        | set(_team_orgs_by_ids(lifecycle_team_ids))
+    )
 
 
 def _org_recent_calls(org_ids: list[str]) -> int | None:

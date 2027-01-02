@@ -1065,7 +1065,9 @@ mod tests {
     #[test]
     fn shipped_catalog_declares_balance_for_every_preset() {
         let presets = all().expect("目录有效");
-        assert_eq!(presets.len(), 14, "内置模板应为 14 个");
+        // 15 个为 #549 设计定稿契约值（docs/design/549-MiniMax国内版模板.md「方案」：
+        // 14 个既有模板 + 新增 minimax-cn）；模板目录增减时按对应设计同步此断言。
+        assert_eq!(presets.len(), 15, "内置模板应为 15 个");
         for preset in presets {
             let balance = preset
                 .balance
@@ -1370,6 +1372,7 @@ mod tests {
             ("dashscope", "requires_cloud_credentials"),
             ("volcengine", "requires_cloud_credentials"),
             ("minimax", "no_public_api"),
+            ("minimax-cn", "no_public_api"),
             ("custom", "custom_required"),
         ];
         for (id, reason) in unsupported {
@@ -1402,5 +1405,255 @@ mod tests {
             headers.get("accept-language").map(String::as_str),
             Some("en-US,en")
         );
+    }
+
+    // ─── #549 MiniMax 国内版模板补齐 ──────────────────────────────────────────
+    // 字段口径见 docs/design/549-MiniMax国内版模板.md「方案」与「验证映射」；
+    // 其余模板用基线快照（提交 5b912f32）动态对照，不手写全集。
+
+    const MINIMAX_BASELINE_SNAPSHOT: &str =
+        include_str!("../tests/fixtures/presets-549-baseline.json");
+
+    fn baseline_presets() -> Vec<Value> {
+        let file: Value =
+            serde_json::from_str(MINIMAX_BASELINE_SNAPSHOT).expect("基线快照是合法 JSON");
+        file["presets"]
+            .as_array()
+            .expect("基线快照含 presets 数组")
+            .clone()
+    }
+
+    fn catalog_presets_json() -> Vec<Value> {
+        let file: Value = serde_json::from_str(PRESETS_JSON).expect("目录是合法 JSON");
+        file["presets"]
+            .as_array()
+            .expect("目录含 presets 数组")
+            .clone()
+    }
+
+    /// 除 minimax 只改名、minimax 前新增 minimax-cn 外，其余模板内容与相对顺序必须与基线一致。
+    #[test]
+    fn shipped_catalog_keeps_other_templates_and_minimax_coding_unchanged_against_baseline_snapshot(
+    ) {
+        let baseline = baseline_presets();
+        let current = catalog_presets_json();
+        let current_ids: Vec<&str> = current
+            .iter()
+            .map(|item| item["preset_id"].as_str().expect("preset_id"))
+            .collect();
+        let baseline_ids: Vec<&str> = baseline
+            .iter()
+            .map(|item| item["preset_id"].as_str().expect("preset_id"))
+            .collect();
+
+        let current_without_new: Vec<&str> = current_ids
+            .iter()
+            .copied()
+            .filter(|id| *id != "minimax-cn")
+            .collect();
+        assert_eq!(
+            current_without_new, baseline_ids,
+            "既有模板相对顺序必须与基线快照一致（仅允许新增 minimax-cn）：{current_ids:?}"
+        );
+
+        for base in &baseline {
+            let id = base["preset_id"].as_str().unwrap();
+            let now = current
+                .iter()
+                .find(|item| item["preset_id"] == base["preset_id"])
+                .unwrap_or_else(|| panic!("缺基线模板 {id}"));
+            if id == "minimax" {
+                continue;
+            }
+            assert_eq!(
+                now, base,
+                "{id} 的模板内容必须与基线 5b912f32 完全一致（#549 只新增 minimax-cn、改 minimax.name）"
+            );
+        }
+    }
+
+    #[test]
+    fn minimax_international_only_renamed_and_adjacent_after_cn() {
+        let presets = all().expect("目录有效");
+        let ids: Vec<&str> = presets.iter().map(|p| p.preset_id.as_str()).collect();
+        let cn = ids
+            .iter()
+            .position(|id| *id == "minimax-cn")
+            .expect("缺 minimax-cn");
+        let intl = ids
+            .iter()
+            .position(|id| *id == "minimax")
+            .expect("缺 minimax");
+        assert_eq!(cn + 1, intl, "minimax-cn 必须紧邻在 minimax 之前：{ids:?}");
+
+        let current = catalog_presets_json();
+        let baseline = baseline_presets();
+        let base_minimax = baseline
+            .iter()
+            .find(|item| item["preset_id"] == "minimax")
+            .expect("基线含 minimax");
+        assert_eq!(
+            base_minimax["name"],
+            json!("MiniMax"),
+            "基线 minimax 原名为 MiniMax"
+        );
+        let now_minimax = current
+            .iter()
+            .find(|item| item["preset_id"] == "minimax")
+            .expect("当前含 minimax");
+        assert_eq!(
+            now_minimax["name"],
+            json!("MiniMax 国际版"),
+            "minimax 改名 MiniMax 国际版"
+        );
+        let mut now_rest = now_minimax.clone();
+        let mut base_rest = base_minimax.clone();
+        now_rest["name"] = json!("MiniMax");
+        base_rest["name"] = json!("MiniMax");
+        assert_eq!(now_rest, base_rest, "minimax 除名称外字段必须与基线一致");
+
+        let minimax = presets.iter().find(|p| p.preset_id == "minimax").unwrap();
+        assert_eq!(
+            minimax
+                .default_models
+                .iter()
+                .map(|m| m.client.as_str())
+                .collect::<Vec<_>>(),
+            vec!["MiniMax-M4", "MiniMax-M3.1-Flash"]
+        );
+        assert_eq!(
+            minimax.models_url.as_deref(),
+            Some("https://api.minimax.io/v1/models")
+        );
+        assert_eq!(
+            minimax.website.as_deref(),
+            Some("https://platform.minimax.io")
+        );
+        assert_eq!(
+            minimax.api_key_url.as_deref(),
+            Some("https://platform.minimax.io")
+        );
+    }
+
+    #[test]
+    fn minimax_cn_template_matches_design_fields_and_official_models() {
+        let presets = all().expect("目录有效");
+        let cn = presets
+            .iter()
+            .find(|p| p.preset_id == "minimax-cn")
+            .expect("内置目录要包含 minimax-cn");
+        assert_eq!(cn.name, "MiniMax 国内版");
+        assert_eq!(cn.preset_id, "minimax-cn");
+        assert_eq!(cn.family.as_deref(), Some("MiniMax"));
+        assert_eq!(cn.category.as_deref(), Some("official"));
+        assert_eq!(cn.icon_key, "minimax");
+        assert_eq!(cn.brand_color, "#FF4D2A");
+        assert_eq!(cn.website.as_deref(), Some("https://platform.minimax.cn"));
+        assert_eq!(
+            cn.api_key_url.as_deref(),
+            Some("https://platform.minimax.cn")
+        );
+        let mut protocols = cn.protocols.clone();
+        protocols.sort();
+        assert_eq!(
+            protocols,
+            vec!["anthropic_messages", "openai_chat"],
+            "国内版协议面"
+        );
+        assert_eq!(cn.base_urls.len(), 2, "只声明两个协议面的默认地址");
+        assert_eq!(
+            cn.base_urls.get("openai_chat").map(String::as_str),
+            Some("https://api.minimax.cn/v1")
+        );
+        assert_eq!(
+            cn.base_urls.get("anthropic_messages").map(String::as_str),
+            Some("https://api.minimax.cn/anthropic")
+        );
+        assert_eq!(
+            cn.models_url.as_deref(),
+            Some("https://api.minimax.cn/v1/models")
+        );
+        assert_eq!(cn.models_auth.as_deref(), Some("bearer"));
+
+        let price = cn
+            .data_sources
+            .iter()
+            .find(|s| s.kind == "price")
+            .expect("国内版要登记价格来源");
+        assert_eq!(
+            price.url,
+            "https://platform.minimax.cn/docs/pricing/overview"
+        );
+        let model = cn
+            .data_sources
+            .iter()
+            .find(|s| s.kind == "model")
+            .expect("国内版要登记模型来源");
+        assert_eq!(
+            model.url,
+            "https://platform.minimax.cn/docs/api-reference/text-openai-api"
+        );
+        assert!(
+            cn.data_sources
+                .iter()
+                .all(|s| s.url.starts_with("https://platform.minimax.cn/")),
+            "国内版 data_sources 必须全部指向国内官方页"
+        );
+
+        let balance = cn.balance.as_ref().expect("国内版要声明 balance");
+        assert_eq!(balance.status, "unsupported");
+        assert_eq!(balance.reason.as_deref(), Some("no_public_api"));
+        assert!(balance.adapter.is_none());
+        assert!(balance.url.is_none());
+        assert!(balance.auth.is_none());
+
+        let clients: Vec<&str> = cn
+            .default_models
+            .iter()
+            .map(|m| m.client.as_str())
+            .collect();
+        assert_eq!(
+            clients,
+            vec![
+                "MiniMax-M4",
+                "MiniMax-M4-Highspeed",
+                "MiniMax-M3.1-Flash",
+                "MiniMax-M3",
+                "DeepSeek-Flash"
+            ],
+            "国内版推荐模型为官方摘录 5 个且保持顺序"
+        );
+        for model in &cn.default_models {
+            assert_eq!(model.upstream, model.client, "{} 的 upstream", model.client);
+        }
+        let m4 = cn
+            .default_models
+            .iter()
+            .find(|m| m.client == "MiniMax-M4")
+            .unwrap();
+        assert_eq!(m4.context_window, Some(1_000_000));
+        assert_eq!(m4.max_output_tokens, Some(131_072));
+        assert_eq!(m4.input_modalities, vec!["text", "image"]);
+        assert_eq!(
+            m4.effort_levels,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(m4.effort_default.as_deref(), Some("max"));
+        let flash = cn
+            .default_models
+            .iter()
+            .find(|m| m.client == "MiniMax-M3.1-Flash")
+            .unwrap();
+        assert_eq!(flash.context_window, Some(1_000_000));
+        assert_eq!(flash.max_output_tokens, Some(131_072));
+        assert_eq!(flash.input_modalities, vec!["text", "image"]);
+        for name in ["MiniMax-M4-Highspeed", "MiniMax-M3", "DeepSeek-Flash"] {
+            let model = cn.default_models.iter().find(|m| m.client == name).unwrap();
+            assert_eq!(model.context_window, None, "{name} 上下文留空");
+            assert_eq!(model.max_output_tokens, None, "{name} 输出上限留空");
+            assert!(model.input_modalities.is_empty(), "{name} 输入模态留空");
+            assert!(model.effort_levels.is_empty(), "{name} 思考档位留空");
+            assert_eq!(model.effort_default, None, "{name} 默认档位留空");
+        }
     }
 }

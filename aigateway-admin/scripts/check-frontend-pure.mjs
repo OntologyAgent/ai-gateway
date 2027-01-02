@@ -34,6 +34,7 @@ import "../tests/frontend/sso.test.mjs";
 import "../tests/frontend/providerBalance.test.mjs";
 import "../tests/frontend/presets.test.mjs";
 import "../tests/frontend/providerWizardTabs.test.mjs";
+import "../tests/frontend/minimaxCnPreset.test.mjs";
 import "../tests/frontend/subscriptions.test.mjs";
 import "../tests/frontend/uiTypography.test.mjs";
 import "../tests/frontend/uiColorTokens.test.mjs";

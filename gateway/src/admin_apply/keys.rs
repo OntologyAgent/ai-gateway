@@ -150,6 +150,400 @@ where
     }))
 }
 
+// ─── 密钥写侧状态判定（#270）：与数据面身份链同序全集 ──────────────────────────
+//
+// 封禁 / 解封的状态边界：已吊销 → 已封禁 → 到期 → 归属链，与数据面 `identity::validate_chain`
+// 和读侧 `key_status` 同序。预览与应用共用这一套判定；应用在事务里重读状态，挡住预览之后的并发变化。
+
+/// 写侧密钥状态（判定顺序固定；`label` 与读侧状态文案一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyLifecycleStatus {
+    Active,
+    Blocked,
+    Revoked,
+    Expired,
+    ExpiryInvalid,
+    ServiceAccountInvalid,
+    KeyOwnerMissing,
+    TeamMissing,
+    TeamDisabled,
+    TeamMemberMissing,
+    TeamMemberDisabled,
+    ProjectMissing,
+    ProjectDisabled,
+    ProjectTeamMismatch,
+    AgentMissing,
+    AgentDisabled,
+    OrganizationTeamMismatch,
+    OrganizationMissing,
+    OrganizationKindInvalid,
+    TenantMismatch,
+    UserMissing,
+    UserDisabled,
+    OrgMemberMissing,
+    OrgMemberDisabled,
+    OrganizationDisabled,
+}
+
+impl KeyLifecycleStatus {
+    /// 状态文案（与读侧 `key_status` / 页面 `keyStatusLabel` 同一套）。
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Active => "启用中",
+            Self::Blocked => "已封禁",
+            Self::Revoked => "已吊销",
+            Self::Expired => "已过期",
+            Self::ExpiryInvalid => "到期时间无效",
+            Self::ServiceAccountInvalid => "服务账号归属异常",
+            Self::KeyOwnerMissing => "缺少归属",
+            Self::TeamMissing => "团队缺失",
+            Self::TeamDisabled => "团队已停用",
+            Self::TeamMemberMissing => "非团队成员",
+            Self::TeamMemberDisabled => "团队成员关系已停用",
+            Self::ProjectMissing => "项目缺失",
+            Self::ProjectDisabled => "项目已停用",
+            Self::ProjectTeamMismatch => "项目与团队不一致",
+            Self::AgentMissing => "Agent 缺失",
+            Self::AgentDisabled => "Agent 已停用或已隔离",
+            Self::OrganizationTeamMismatch => "组织与团队不一致",
+            Self::OrganizationMissing => "组织缺失",
+            Self::OrganizationKindInvalid => "组织类型不受支持",
+            Self::TenantMismatch => "租户不一致",
+            Self::UserMissing => "用户缺失",
+            Self::UserDisabled => "用户已停用",
+            Self::OrgMemberMissing => "非组织成员",
+            Self::OrgMemberDisabled => "组织成员关系已停用",
+            Self::OrganizationDisabled => "组织已停用",
+        }
+    }
+}
+
+/// 归属链事实（只取判定必需列；缺表缺列由写前结构校验拦下）。
+#[derive(Default)]
+struct KeyChainFacts {
+    user: Option<ChainUser>,
+    team: Option<ChainTeam>,
+    project: Option<ChainProject>,
+    agent: Option<ChainAgent>,
+    organization: Option<ChainOrganization>,
+    org_member_enabled: Option<bool>,
+    team_member_enabled: Option<bool>,
+}
+
+struct ChainUser {
+    tenant_id: String,
+    enabled: bool,
+    status: String,
+}
+
+struct ChainTeam {
+    tenant_id: String,
+    organization_id: Option<String>,
+    enabled: bool,
+}
+
+struct ChainProject {
+    tenant_id: String,
+    team_id: Option<String>,
+    enabled: bool,
+}
+
+struct ChainAgent {
+    tenant_id: String,
+    enabled: bool,
+    kill_switch: bool,
+}
+
+struct ChainOrganization {
+    tenant_id: String,
+    kind: String,
+    enabled: bool,
+}
+
+/// 读一把密钥判定状态所需的归属链事实。有效组织取密钥自己的组织，缺省取团队所属组织。
+async fn load_key_chain_facts(
+    conn: &mut sqlx::SqliteConnection,
+    key: &KeyRow,
+) -> Result<KeyChainFacts, sqlx::Error> {
+    let user = match key.user_id.as_deref() {
+        Some(id) => sqlx::query("SELECT tenant_id, enabled, status FROM users WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .map(|row| {
+                Ok::<_, sqlx::Error>(ChainUser {
+                    tenant_id: row.get("tenant_id"),
+                    enabled: row.get::<i64, _>("enabled") != 0,
+                    status: row.get("status"),
+                })
+            })
+            .transpose()?,
+        None => None,
+    };
+    let team = match key.team_id.as_deref() {
+        Some(id) => {
+            sqlx::query("SELECT tenant_id, organization_id, enabled FROM teams WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .map(|row| {
+                    Ok::<_, sqlx::Error>(ChainTeam {
+                        tenant_id: row.get("tenant_id"),
+                        organization_id: text_column(&row, "organization_id"),
+                        enabled: row.get::<i64, _>("enabled") != 0,
+                    })
+                })
+                .transpose()?
+        }
+        None => None,
+    };
+    let project = match key.owner_project_id.as_deref() {
+        Some(id) => sqlx::query("SELECT tenant_id, team_id, enabled FROM projects WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .map(|row| {
+                Ok::<_, sqlx::Error>(ChainProject {
+                    tenant_id: row.get("tenant_id"),
+                    team_id: text_column(&row, "team_id"),
+                    enabled: row.get::<i64, _>("enabled") != 0,
+                })
+            })
+            .transpose()?,
+        None => None,
+    };
+    let agent = match key.agent_id.as_deref() {
+        Some(id) => sqlx::query("SELECT tenant_id, enabled, kill_switch FROM agents WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .map(|row| {
+                Ok::<_, sqlx::Error>(ChainAgent {
+                    tenant_id: row.get("tenant_id"),
+                    enabled: row.get::<i64, _>("enabled") != 0,
+                    kill_switch: row.get::<i64, _>("kill_switch") != 0,
+                })
+            })
+            .transpose()?,
+        None => None,
+    };
+    let team_org = team.as_ref().and_then(|team| team.organization_id.clone());
+    let effective_org = key.organization_id.clone().or(team_org);
+    let organization = match effective_org.as_deref() {
+        Some(id) => sqlx::query("SELECT tenant_id, kind, enabled FROM organizations WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .map(|row| {
+                Ok::<_, sqlx::Error>(ChainOrganization {
+                    tenant_id: row.get("tenant_id"),
+                    kind: row.get("kind"),
+                    enabled: row.get::<i64, _>("enabled") != 0,
+                })
+            })
+            .transpose()?,
+        None => None,
+    };
+    let org_member_enabled = match (key.user_id.as_deref(), effective_org.as_deref()) {
+        (Some(user_id), Some(org_id)) => sqlx::query(
+            "SELECT enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
+        )
+        .bind(user_id)
+        .bind(org_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .map(|row| row.get::<i64, _>("enabled") != 0),
+        _ => None,
+    };
+    let team_member_enabled = match (key.team_id.as_deref(), key.user_id.as_deref()) {
+        (Some(team_id), Some(user_id)) => {
+            sqlx::query("SELECT enabled FROM team_memberships WHERE team_id = ?1 AND user_id = ?2")
+                .bind(team_id)
+                .bind(user_id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .map(|row| row.get::<i64, _>("enabled") != 0)
+        }
+        _ => None,
+    };
+    Ok(KeyChainFacts {
+        user,
+        team,
+        project,
+        agent,
+        organization,
+        org_member_enabled,
+        team_member_enabled,
+    })
+}
+
+/// 按「已吊销 → 已封禁 → 到期 → 归属链」判定当前状态，判定顺序与失败环对齐数据面 `validate_chain`。
+fn judge_key_status(key: &KeyRow, facts: &KeyChainFacts, now_unix: i64) -> KeyLifecycleStatus {
+    if !key.enabled {
+        return KeyLifecycleStatus::Revoked;
+    }
+    if key.blocked.unwrap_or(false) {
+        return KeyLifecycleStatus::Blocked;
+    }
+    if let Some(raw) = key.expires_at.as_deref() {
+        match crate::time::unix_from_rfc3339(raw) {
+            None => return KeyLifecycleStatus::ExpiryInvalid,
+            Some(expires_unix) if now_unix >= expires_unix => return KeyLifecycleStatus::Expired,
+            Some(_) => {}
+        }
+    }
+    let user_ref = key.user_id.as_deref();
+    let team_ref = key.team_id.as_deref();
+    let project_ref = key.owner_project_id.as_deref();
+    let agent_ref = key.agent_id.as_deref();
+    let org_ref = key.organization_id.as_deref();
+    if key.service_account && (user_ref.is_some() || team_ref.is_none() || agent_ref.is_some()) {
+        return KeyLifecycleStatus::ServiceAccountInvalid;
+    }
+    if user_ref.is_none() && team_ref.is_none() && agent_ref.is_none() {
+        return KeyLifecycleStatus::KeyOwnerMissing;
+    }
+    if team_ref.is_some() && facts.team.is_none() {
+        return KeyLifecycleStatus::TeamMissing;
+    }
+    if project_ref.is_some() {
+        let Some(project) = &facts.project else {
+            return KeyLifecycleStatus::ProjectMissing;
+        };
+        let Some(key_team) = team_ref else {
+            return KeyLifecycleStatus::ProjectTeamMismatch;
+        };
+        if project.team_id.as_deref() != Some(key_team) {
+            return KeyLifecycleStatus::ProjectTeamMismatch;
+        }
+    }
+    if agent_ref.is_some() && facts.agent.is_none() {
+        return KeyLifecycleStatus::AgentMissing;
+    }
+    let team_org = facts
+        .team
+        .as_ref()
+        .and_then(|team| team.organization_id.as_deref());
+    if let (Some(left), Some(right)) = (org_ref, team_org) {
+        if left != right {
+            return KeyLifecycleStatus::OrganizationTeamMismatch;
+        }
+    }
+    let effective_org = org_ref.or(team_org);
+    if effective_org.is_none() {
+        return KeyLifecycleStatus::OrganizationMissing;
+    }
+    let Some(organization) = &facts.organization else {
+        return KeyLifecycleStatus::OrganizationMissing;
+    };
+    if crate::identity::OrgKind::parse(&organization.kind).is_none() {
+        return KeyLifecycleStatus::OrganizationKindInvalid;
+    }
+    let tenant = key.tenant_id.as_str();
+    if organization.tenant_id != tenant {
+        return KeyLifecycleStatus::TenantMismatch;
+    }
+    if let Some(team) = &facts.team {
+        if team.tenant_id != tenant {
+            return KeyLifecycleStatus::TenantMismatch;
+        }
+    }
+    if let Some(project) = &facts.project {
+        if project.tenant_id != tenant {
+            return KeyLifecycleStatus::TenantMismatch;
+        }
+    }
+    if let Some(user) = &facts.user {
+        if user.tenant_id != tenant {
+            return KeyLifecycleStatus::TenantMismatch;
+        }
+    }
+    if let Some(agent) = &facts.agent {
+        if agent.tenant_id != tenant {
+            return KeyLifecycleStatus::TenantMismatch;
+        }
+    }
+    if user_ref.is_some() {
+        let Some(user) = &facts.user else {
+            return KeyLifecycleStatus::UserMissing;
+        };
+        if !user.enabled || user.status == "disabled" {
+            return KeyLifecycleStatus::UserDisabled;
+        }
+        match facts.org_member_enabled {
+            Some(true) => {}
+            Some(false) => return KeyLifecycleStatus::OrgMemberDisabled,
+            None => return KeyLifecycleStatus::OrgMemberMissing,
+        }
+        if team_ref.is_some() {
+            match facts.team_member_enabled {
+                Some(true) => {}
+                Some(false) => return KeyLifecycleStatus::TeamMemberDisabled,
+                None => return KeyLifecycleStatus::TeamMemberMissing,
+            }
+        }
+    }
+    if let Some(team) = &facts.team {
+        if !team.enabled {
+            return KeyLifecycleStatus::TeamDisabled;
+        }
+    }
+    if let Some(project) = &facts.project {
+        if !project.enabled {
+            return KeyLifecycleStatus::ProjectDisabled;
+        }
+    }
+    if let Some(agent) = &facts.agent {
+        if !agent.enabled || agent.kill_switch {
+            return KeyLifecycleStatus::AgentDisabled;
+        }
+    }
+    if !organization.enabled {
+        return KeyLifecycleStatus::OrganizationDisabled;
+    }
+    KeyLifecycleStatus::Active
+}
+
+/// 预览判定：临时取一条连接读归属链事实（身份库连接池只有一条连接，读现状的查询已先结束）。
+pub(super) async fn plan_key_status(
+    pool: &SqlitePool,
+    key: &KeyRow,
+) -> Result<KeyLifecycleStatus, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let facts = load_key_chain_facts(&mut conn, key).await?;
+    Ok(judge_key_status(key, &facts, crate::time::unix_now()))
+}
+
+/// 事务内判定：应用阶段在写前重读当前状态，挡住预览之后的并发变化。
+pub(super) async fn apply_key_status(
+    conn: &mut sqlx::SqliteConnection,
+    key: &KeyRow,
+) -> Result<KeyLifecycleStatus, sqlx::Error> {
+    let facts = load_key_chain_facts(conn, key).await?;
+    Ok(judge_key_status(key, &facts, crate::time::unix_now()))
+}
+
+/// 封禁拒绝原因：仅启用中可封禁；已封禁重复封禁拒绝（幂等零变化）。
+pub(super) fn block_rejection(status: KeyLifecycleStatus) -> Option<String> {
+    match status {
+        KeyLifecycleStatus::Active => None,
+        KeyLifecycleStatus::Blocked => Some("密钥已封禁，无需重复封禁".into()),
+        KeyLifecycleStatus::Revoked => Some("密钥已吊销，不能封禁".into()),
+        KeyLifecycleStatus::Expired => Some("密钥已过期，不能封禁".into()),
+        KeyLifecycleStatus::ExpiryInvalid => Some("密钥到期时间无效，不能封禁".into()),
+        other => Some(format!("密钥当前不是启用中（{}），不能封禁", other.label())),
+    }
+}
+
+/// 解封拒绝原因：仅已封禁可解封（含封禁期间到期与归属链异常）。
+pub(super) fn unblock_rejection(status: KeyLifecycleStatus) -> Option<String> {
+    match status {
+        KeyLifecycleStatus::Blocked => None,
+        KeyLifecycleStatus::Revoked => Some("密钥已吊销，不能解封".into()),
+        _ => Some("密钥未封禁，不能解封".into()),
+    }
+}
+
 /// 一条签发操作定下来的非机密部分：编号、归属、规范化之后的到期时间与默认项目 / 应用 / 工具。
 pub(super) struct KeyDraft {
     pub(super) id: String,

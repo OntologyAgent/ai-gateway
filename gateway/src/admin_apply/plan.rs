@@ -1235,8 +1235,15 @@ pub(super) async fn plan_with(
             }
             Op::KeyBlock { id } => {
                 let before = existing_key(pool, id.as_str(), display.key).await?;
-                if before.is_none() {
-                    report.errors.push(format!("密钥不存在：{id}"));
+                match &before {
+                    None => report.errors.push(format!("密钥不存在：{id}")),
+                    Some(row) if display.key.blocked => {
+                        let status = plan_key_status(pool, row).await?;
+                        if let Some(reason) = block_rejection(status) {
+                            report.errors.push(reason);
+                        }
+                    }
+                    Some(_) => {}
                 }
                 let after = before.clone().map(|mut row| {
                     row.blocked = Some(true);
@@ -1252,8 +1259,15 @@ pub(super) async fn plan_with(
             }
             Op::KeyUnblock { id } => {
                 let before = existing_key(pool, id.as_str(), display.key).await?;
-                if before.is_none() {
-                    report.errors.push(format!("密钥不存在：{id}"));
+                match &before {
+                    None => report.errors.push(format!("密钥不存在：{id}")),
+                    Some(row) if display.key.blocked => {
+                        let status = plan_key_status(pool, row).await?;
+                        if let Some(reason) = unblock_rejection(status) {
+                            report.errors.push(reason);
+                        }
+                    }
+                    Some(_) => {}
                 }
                 let after = before.clone().map(|mut row| {
                     row.blocked = Some(false);

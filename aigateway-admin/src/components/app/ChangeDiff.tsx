@@ -60,6 +60,8 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     });
     const rotating = creating && settingExpiry;
     const revokingLive = impact.key_ops.some((item) => item.op === "key.revoke" && item.enabled_before !== false);
+    const blocking = changes.some((change) => change.op === "key.block");
+    const unblocking = changes.some((change) => change.op === "key.unblock");
     return (
       <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
         {impact.key_ops.map((item) => {
@@ -104,6 +106,22 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
                     </>
                   )}
                 </>
+              ) : item.op === "key.block" ? (
+                <>
+                  <span className="text-faint">封禁密钥 </span>
+                  <b className="font-mono font-medium">{item.key_prefix ? item.key_prefix + "…" : item.id}</b>
+                  <span className="text-faint">（主体 </span>
+                  <b className="font-mono font-medium">{item.subject_id}</b>
+                  <span className="text-faint">）</span>
+                </>
+              ) : item.op === "key.unblock" ? (
+                <>
+                  <span className="text-faint">解封密钥 </span>
+                  <b className="font-mono font-medium">{item.key_prefix ? item.key_prefix + "…" : item.id}</b>
+                  <span className="text-faint">（主体 </span>
+                  <b className="font-mono font-medium">{item.subject_id}</b>
+                  <span className="text-faint">）</span>
+                </>
               ) : (
                 <>
                   <span className="text-faint">吊销密钥 </span>
@@ -147,9 +165,13 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
                 ? clearingExpiry
                   ? "清空到期后立即生效，改为永不过期，不需要重载；以后不再按到期自动失效。"
                   : "改到期后立即生效，不需要重载；到这一刻这把密钥自动认证失败。"
-                : revokingLive
-                  ? "吊销后这把密钥立即认证失败，不需要重载。吊销不可逆，要恢复只能重新签发。"
-                  : "这把密钥已经是吊销状态，这次不产生变化。"}
+                : blocking
+                  ? "封禁后立即认证失败，不需要重载；保留密钥记录，可解封；不是吊销，吊销不可逆"
+                  : unblocking
+                    ? "解封后按启用、到期与归属校验决定是否恢复可用（如已过期仍不可用），不需要重载"
+                    : revokingLive
+                      ? "吊销后这把密钥立即认证失败，不需要重载。吊销不可逆，要恢复只能重新签发。"
+                      : "这把密钥已经是吊销状态，这次不产生变化。"}
         </p>
       </div>
     );

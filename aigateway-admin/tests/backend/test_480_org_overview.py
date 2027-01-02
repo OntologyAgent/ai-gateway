@@ -1846,6 +1846,259 @@ class OrgDirectoryAndDetailTests(OrgOverview480Base):
             chat_row = next(key for key in detail_chat["keys"] if key["id"] == "k-b-cross")
             self.assertEqual(chat_row.get("team_id"), "tm-a", f"{role} 对话保持原始展示")
 
+    async def test_d1_d2_d3_unique_org_attribution_counts_and_lists_across_surfaces(self) -> None:
+        """D1/D2/D3 回归（PM 评论 8296758206 / 实现 95ab6a55）：每把密钥只按唯一组织归属计数。
+
+        有显式 organization_id 以显式为准，否则按所属团队 organization_id（COALESCE）；
+        目录、详情、对话 list_organizations/organization_detail、A2UI 与页面 keys 列表及
+        key_count/enabled_key_count/summary 同口径一致；跨组织挂靠密钥对归属组织可见、
+        对团队所属组织不可见；受限角色脱敏/范围不变；团队行/项目行 key_count 仍按 #143
+        _visible_key_counts 原口径（与唯一组织归属的差异只记录，待 PM 裁定）。
+        """
+        self._insert_key(
+            "k-b-cross", user_id="sub-b", organization_id="org-b", team_id="tm-a",
+            project_id="p-a", default_project_id="p-a",
+        )
+        self._insert_key(
+            "k-b-team-cross", user_id=None, organization_id="org-b", team_id="tm-a",
+        )
+        self._insert_key(
+            "k-a-cross-team", user_id="sub-a", organization_id="org-a", team_id="tm-b",
+            project_id="p-a",
+        )
+        org_a_expected = {
+            "k-a", "k-a-off", "k-a-expired", "k-a-blocked", "k-a-suboff", "k-a-team",
+            "k-a-poff", "k-a-cross-team",
+        }
+        org_b_expected = {"k-b", "k-b-off", "k-b-cross", "k-b-team-cross"}
+
+        async def page_directory() -> dict[str, dict]:
+            resp = await self.client.get("/api/organizations")
+            self.assertEqual(resp.status_code, 200, resp.text)
+            return {row["id"]: row for row in resp.json()["organizations"]}
+
+        async def page_detail(org_id: str) -> dict:
+            resp = await self.client.get(f"/api/organizations/{org_id}")
+            self.assertEqual(resp.status_code, 200, resp.text)
+            return resp.json()
+
+        async def assert_role_surfaces(
+            *, label: str, org_id: str, expected_keys: set[str], expected_enabled: int,
+            unexpected_org_id: str | None, chat_role: str, chat_account: str,
+            hidden_text: tuple[str, ...] = (),
+        ) -> dict:
+            directory = await page_directory()
+            self.assertIn(org_id, directory, label)
+            row = directory[org_id]
+            detail = await page_detail(org_id)
+            key_ids = [key["id"] for key in detail["keys"]]
+            keys = set(key_ids)
+            self.assertEqual(keys, expected_keys, f"{label} {org_id} 组织归属 keys 按唯一组织口径")
+            self.assertEqual(len(key_ids), len(keys), f"{label} {org_id} keys 无重复")
+            self.assertEqual(row["key_count"], len(expected_keys), f"{label} 目录 key_count")
+            self.assertEqual(detail["summary"]["key_count"], len(expected_keys), f"{label} 详情 summary.key_count")
+            self.assertEqual(detail["summary"]["key_count"], len(detail["keys"]), f"{label} summary 与 keys 清单一致")
+            self.assertEqual(row["enabled_key_count"], expected_enabled, f"{label} 目录 enabled_key_count")
+            self.assertEqual(
+                detail["summary"]["enabled_key_count"], expected_enabled, f"{label} 详情 summary.enabled_key_count"
+            )
+            if unexpected_org_id is not None:
+                self.assertNotIn(unexpected_org_id, directory, f"{label} 目录不含跨组织")
+                cross = await self.client.get(f"/api/organizations/{unexpected_org_id}")
+                ghost = await self.client.get("/api/organizations/ghost-480")
+                self.assertEqual(cross.status_code, 404, f"{label} 跨组织与不存在同 404")
+                self.assertEqual(cross.json(), ghost.json(), label)
+            detail_text = json.dumps(detail, ensure_ascii=False)
+            for token in hidden_text:
+                self.assertNotIn(token, detail_text, f"{label} 详情不得出现 {token}")
+            # 对话与 A2UI 基于同一构建层：目录/详情逐项与页面一致
+            listed = self._chat_dispatch_ctx("list_organizations", {}, chat_role, chat_account)
+            self.assertTrue(listed.get("ok"), (label, listed))
+            items = {item["id"]: item for item in listed["organizations"]}
+            item = items[org_id]
+            self.assertEqual(item["keys"], row["key_count"], f"{label} 对话目录 keys 合计")
+            self.assertEqual(item["keys_enabled"], row["enabled_key_count"], f"{label} 对话目录 keys_enabled")
+            chat_detail = self._chat_dispatch_ctx("organization_detail", {"id": org_id}, chat_role, chat_account)
+            self.assertTrue(chat_detail.get("ok"), (label, chat_detail))
+            self.assertEqual(chat_detail["summary"], detail["summary"], f"{label} 页面与对话 summary 一致")
+            self.assertEqual([key["id"] for key in chat_detail["keys"]], key_ids, f"{label} 页面与对话 keys 列表一致")
+            list_blocks, list_diags = chat_a2ui.blocks_for_tool("list_organizations", listed, "t480d123")
+            self.assertEqual(list_diags, [], label)
+            list_table = next(block for block in list_blocks if block.get("title") == "组织目录")
+            list_rows = {str(cells[0]): cells for cells in list_table["rows"]}
+            self.assertEqual(
+                list_rows[org_id][5], f"{row['enabled_key_count']} / {row['key_count']}",
+                f"{label} A2UI 目录密钥列与页面一致",
+            )
+            detail_blocks, detail_diags = chat_a2ui.blocks_for_tool("organization_detail", chat_detail, "t480d123")
+            self.assertEqual(detail_diags, [], label)
+            overview = next(block for block in detail_blocks if block.get("title") == "组织概览")
+            overview_values = {str(cells[0]): str(cells[1]) for cells in overview["rows"]}
+            self.assertEqual(
+                overview_values["组织归属密钥"],
+                f"{detail['summary']['enabled_key_count']} / {detail['summary']['key_count']}（启用中 / 合计）",
+                f"{label} A2UI 详情概览密钥计数与页面一致",
+            )
+            keys_table = next(block for block in detail_blocks if block.get("title") == "组织归属密钥")
+            self.assertEqual(
+                [str(cells[0]) for cells in keys_table["rows"]], key_ids,
+                f"{label} A2UI 详情密钥表与页面 keys 列表一致",
+            )
+            return detail
+
+        # 不受限四角色：目录 = 详情 = 对话/A2UI = 页面，唯一组织归属
+        ops_id = self.create_internal_account("d123-ops-480", "ops")
+        cost_id = self.create_internal_account("d123-cost-480", "cost_admin")
+        readonly_id = self.create_internal_account("d123-readonly-480", "internal_readonly")
+        for account_id, role in (
+            (self.root_id, "platform_admin"),
+            (ops_id, "ops"),
+            (cost_id, "cost_admin"),
+            (readonly_id, "internal_readonly"),
+        ):
+            self.use_account(account_id, "internal")
+            with self.subTest(role=role):
+                await assert_role_surfaces(
+                    label=f"unrestricted:{role}", org_id="org-a", expected_keys=org_a_expected,
+                    expected_enabled=6, unexpected_org_id=None, chat_role=role, chat_account=account_id,
+                )
+                await assert_role_surfaces(
+                    label=f"unrestricted:{role}", org_id="org-b", expected_keys=org_b_expected,
+                    expected_enabled=3, unexpected_org_id=None, chat_role=role, chat_account=account_id,
+                )
+
+        # 归属组织 org-a 管理员：可见显式归属 org-a 的 k-a-cross-team；不可见显式归属 org-b 的 k-b-cross/k-b-team-cross
+        admin_a = self._bind(self._new_external_account("d123-admin-a-480"), "org-a", "org_admin")
+        self.use_account(admin_a, "external")
+        with self.subTest(role="org_admin_a"):
+            detail_a = await assert_role_surfaces(
+                label="org_admin_a", org_id="org-a", expected_keys=org_a_expected,
+                expected_enabled=6, unexpected_org_id="org-b",
+                chat_role="org_admin", chat_account=admin_a,
+                hidden_text=("tm-b", "p-b", "k-b-cross", "k-b-team-cross", "k-b-off", '"k-b"', "团队 B", "项目 B", "org-b"),
+            )
+            keys_a = {key["id"]: key for key in detail_a["keys"]}
+            self.assertIn("k-a-cross-team", keys_a, "归属组织 org-a 管理员可见显式归属 org-a 的跨团队密钥")
+            self.assertIsNone(keys_a["k-a-cross-team"].get("team_id"), "跨组织团队 tm-b 标识清空")
+            self.assertEqual(keys_a["k-a-cross-team"].get("project_id"), "p-a", "本组织可见项目标识保留")
+            self.assertEqual(keys_a["k-a-cross-team"].get("subject_id"), "sub-a")
+            for hidden_key in ("k-b-cross", "k-b-team-cross"):
+                self.assertNotIn(hidden_key, keys_a, "团队所属组织 org-a 管理员不可见显式归属 org-b 的跨组织挂靠密钥")
+
+        # 归属组织 org-b 管理员：可见 k-b-cross/k-b-team-cross；不可见显式归属 org-a 的 k-a-cross-team
+        admin_b = self._bind(self._new_external_account("d123-admin-b-480"), "org-b", "org_admin")
+        self.use_account(admin_b, "external")
+        with self.subTest(role="org_admin_b"):
+            detail_b = await assert_role_surfaces(
+                label="org_admin_b", org_id="org-b", expected_keys=org_b_expected,
+                expected_enabled=3, unexpected_org_id="org-a",
+                chat_role="org_admin", chat_account=admin_b,
+                hidden_text=("tm-a", "p-a", "k-a-cross-team", "k-a-poff", "k-a-off", "团队 A", "项目 A", "org-a"),
+            )
+            keys_b = {key["id"]: key for key in detail_b["keys"]}
+            self.assertIn("k-b-cross", keys_b, "归属组织 org-b 管理员可见显式归属 org-b 的跨组织挂靠密钥")
+            self.assertIn("k-b-team-cross", keys_b)
+            self.assertNotIn("k-a-cross-team", keys_b, "团队所属组织 org-b 管理员不可见显式归属 org-a 的跨团队密钥")
+            self.assertIsNone(keys_b["k-b-cross"].get("team_id"), "跨组织团队 tm-a 标识清空")
+            self.assertIsNone(keys_b["k-b-cross"].get("project_id"), "跨组织项目 p-a 标识清空")
+            self.assertEqual(keys_b["k-b-cross"].get("subject_id"), "sub-b")
+            self.assertIsNone(keys_b["k-b-team-cross"].get("team_id"))
+            self.assertIn(keys_b["k-b-team-cross"].get("subject_id"), ("", None))
+            self.assertEqual(keys_b["k-b"].get("team_id"), "tm-b")
+            self.assertEqual(keys_b["k-b"].get("project_id"), "p-b")
+
+        # 组织成员（org-a + tm-a 普通成员）：项目范围外的 k-a-poff 仍不可见，跨组织挂靠密钥不可见
+        member_a = self._bind(self._new_external_account("d123-member-a-480"), "org-a", "org_member")
+        self._add_team_member("tm-a", member_a, "user", 1)
+        self.use_account(member_a, "external")
+        member_expected = {"k-a", "k-a-off", "k-a-expired", "k-a-blocked", "k-a-suboff", "k-a-team", "k-a-cross-team"}
+        with self.subTest(role="org_member_a"):
+            detail_m = await assert_role_surfaces(
+                label="org_member_a", org_id="org-a", expected_keys=member_expected,
+                expected_enabled=5, unexpected_org_id="org-b",
+                chat_role="org_member", chat_account=member_a,
+                hidden_text=("k-a-poff", "tm-b", "p-b", "k-b-cross", "k-b-team-cross", '"k-b"', "团队 B", "项目 B", "org-b"),
+            )
+            keys_m = {key["id"]: key for key in detail_m["keys"]}
+            self.assertIsNone(keys_m["k-a-cross-team"].get("team_id"))
+            self.assertEqual(keys_m["k-a-cross-team"].get("project_id"), "p-a")
+            self.assertEqual(keys_m["k-a-cross-team"].get("subject_id"), "sub-a")
+
+        # 团队管理员（tm-a admin）：本团队密钥与项目可见（含 k-a-poff），跨组织挂靠密钥不可见
+        team_admin_a = self._bind(self._new_external_account("d123-team-admin-480"), "org-a", "org_member")
+        self._add_team_member("tm-a", team_admin_a, "admin", 1)
+        self.use_account(team_admin_a, "external")
+        with self.subTest(role="team_admin_a"):
+            detail_t = await assert_role_surfaces(
+                label="team_admin_a", org_id="org-a", expected_keys=org_a_expected,
+                expected_enabled=6, unexpected_org_id="org-b",
+                chat_role="org_member", chat_account=team_admin_a,
+                hidden_text=("tm-b", "p-b", "k-b-cross", "k-b-team-cross", "k-b-off", '"k-b"', "团队 B", "项目 B", "org-b"),
+            )
+            self.assertIsNone({key["id"]: key for key in detail_t["keys"]}["k-a-cross-team"].get("team_id"))
+
+        # 内部成员（绑定 org-a）：按绑定组织范围读取，仍不含跨组织挂靠密钥
+        internal_member_id = self.create_internal_account("d123-internal-member-480", "internal_member")
+        self._bind(internal_member_id, "org-a", "org_member")
+        self.use_account(internal_member_id, "internal")
+        with self.subTest(role="internal_member"):
+            await assert_role_surfaces(
+                label="internal_member", org_id="org-a", expected_keys=org_a_expected,
+                expected_enabled=6, unexpected_org_id="org-b",
+                chat_role="internal_member", chat_account=internal_member_id,
+                hidden_text=("tm-b", "p-b", "k-b-cross", "k-b-team-cross", '"k-b"', "团队 B", "项目 B", "org-b"),
+            )
+
+        # 无绑定：目录为空、详情与不存在同 404
+        unbound = self._new_external_account("d123-unbound-480")
+        self.use_account(unbound, "external")
+        resp = await self.client.get("/api/organizations")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json()["organizations"], [])
+        not_found = await self.client.get("/api/organizations/org-a")
+        ghost = await self.client.get("/api/organizations/ghost-480")
+        self.assertEqual(not_found.status_code, 404, not_found.text)
+        self.assertEqual(not_found.json(), ghost.json())
+
+        # 团队行/项目行 key_count 仍按 #143 _visible_key_counts 原口径（按 k.team_id / k.project_id 分组），
+        # 本轮不改；与唯一组织归属不一致处仅记录，待 PM 裁定：
+        # - 平台超管 org-a 详情：团队行 tm-a=9（含显式归属 org-b 但挂 tm-a 的 k-b-cross/k-b-team-cross）、
+        #   项目行 p-a=8（含挂 p-a 的 k-b-cross），而组织归属 summary.key_count=8；
+        # - 平台超管 org-b 详情：组织归属 summary.key_count=4，团队行 tm-b=3（含显式归属 org-a 但挂 tm-b
+        #   的 k-a-cross-team）、项目行 p-b=2；受限 org-b 管理员只按可见密钥分组，tm-b=2、p-b=2。
+        self.use_account(self.root_id, "internal")
+        root_a_detail = await page_detail("org-a")
+        root_a_teams = {team["id"]: team for team in root_a_detail["teams"]}
+        root_a_projects = {project["id"]: project for project in root_a_detail["projects"]}
+        self.assertEqual(root_a_teams["tm-a"]["key_count"], 9)
+        self.assertEqual(root_a_teams["tm-a-off"]["key_count"], 0)
+        self.assertEqual(root_a_projects["p-a"]["key_count"], 8)
+        self.assertEqual(root_a_projects["p-a-off"]["key_count"], 1)
+        root_b_detail = await page_detail("org-b")
+        self.assertEqual({team["id"]: team["key_count"] for team in root_b_detail["teams"]}["tm-b"], 3)
+        self.assertEqual({project["id"]: project["key_count"] for project in root_b_detail["projects"]}["p-b"], 2)
+
+        self.use_account(admin_a, "external")
+        admin_a_detail = await page_detail("org-a")
+        adm_a_teams = {team["id"]: team for team in admin_a_detail["teams"]}
+        adm_a_projects = {project["id"]: project for project in admin_a_detail["projects"]}
+        self.assertEqual(adm_a_teams["tm-a"]["key_count"], 7)
+        self.assertEqual(adm_a_projects["p-a"]["key_count"], 7)
+        self.assertEqual(adm_a_projects["p-a-off"]["key_count"], 1)
+
+        self.use_account(member_a, "external")
+        member_detail = await page_detail("org-a")
+        m_teams = {team["id"]: team for team in member_detail["teams"]}
+        m_projects = {project["id"]: project for project in member_detail["projects"]}
+        self.assertEqual(m_teams["tm-a"]["key_count"], 6)
+        self.assertEqual(m_projects["p-a"]["key_count"], 7)
+        self.assertEqual(m_projects["p-a-off"]["key_count"], 0)
+
+        self.use_account(admin_b, "external")
+        admin_b_detail = await page_detail("org-b")
+        self.assertEqual({team["id"]: team["key_count"] for team in admin_b_detail["teams"]}["tm-b"], 2)
+        self.assertEqual({project["id"]: project["key_count"] for project in admin_b_detail["projects"]}["p-b"], 2)
+
     # ── 已知风险：目录多组织批量聚合（无逐组织 N+1）────────────────────────
 
     async def test_ac1_directory_aggregation_batches_multi_org_queries(self) -> None:

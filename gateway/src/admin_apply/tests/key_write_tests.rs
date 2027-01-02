@@ -1504,6 +1504,858 @@ async fn set_note_updates_and_clears_note() {
     assert_eq!(note, None);
 }
 
+/// 议题 #486：密钥除目标列外的全部展示/归属列快照（quote 成文本便于跨列比较）。
+async fn key_snapshot(pool: &SqlitePool, id: &str) -> serde_json::Value {
+    let row = sqlx::query(
+        "SELECT id, tenant_id, key_hash, CAST(enabled AS INTEGER) AS enabled, quote(note) AS note, \
+         quote(key_alias) AS key_alias, quote(allowed_models) AS allowed_models, quote(user_id) AS user_id, \
+         quote(organization_id) AS organization_id, quote(team_id) AS team_id, quote(project_id) AS project_id, \
+         quote(agent_id) AS agent_id, CAST(is_service_account AS INTEGER) AS is_service_account, \
+         quote(key_prefix) AS key_prefix, quote(created_at) AS created_at, quote(expires_at) AS expires_at, \
+         quote(blocked) AS blocked FROM virtual_keys WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    serde_json::json!({
+        "id": row.get::<String, _>("id"),
+        "tenant_id": row.get::<String, _>("tenant_id"),
+        "key_hash": row.get::<String, _>("key_hash"),
+        "enabled": row.get::<i64, _>("enabled"),
+        "note": row.get::<String, _>("note"),
+        "key_alias": row.get::<String, _>("key_alias"),
+        "allowed_models": row.get::<String, _>("allowed_models"),
+        "user_id": row.get::<String, _>("user_id"),
+        "organization_id": row.get::<String, _>("organization_id"),
+        "team_id": row.get::<String, _>("team_id"),
+        "project_id": row.get::<String, _>("project_id"),
+        "agent_id": row.get::<String, _>("agent_id"),
+        "is_service_account": row.get::<i64, _>("is_service_account"),
+        "key_prefix": row.get::<String, _>("key_prefix"),
+        "created_at": row.get::<String, _>("created_at"),
+        "expires_at": row.get::<String, _>("expires_at"),
+        "blocked": row.get::<String, _>("blocked"),
+    })
+}
+
+fn snapshot_without(mut snapshot: serde_json::Value, column: &str) -> serde_json::Value {
+    snapshot
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("快照应是对象"))
+        .remove(column);
+    snapshot
+}
+
+fn audit_diff_of(changes_json: &str) -> serde_json::Value {
+    let parsed: serde_json::Value = serde_json::from_str(changes_json).unwrap();
+    parsed[0]["diff"].clone()
+}
+
+async fn create_rich_key(
+    registry: &SqlitePool,
+    keys: &SqlitePool,
+    id: &str,
+    subject: &str,
+    note: Option<&str>,
+    key_alias: Option<&str>,
+) -> String {
+    let display = DisplayColumns::detect_keys(keys).await;
+    let allowed_models = if display.key.allowed_models {
+        Some(vec!["m-alpha".into()])
+    } else {
+        None
+    };
+    let created = apply_keys(
+        registry,
+        keys,
+        &change(
+            id,
+            vec![Op::KeyCreate {
+                user_id: Some(subject.into()),
+                team_id: None,
+                organization_id: Some("org-486".into()),
+                agent_id: None,
+                service_account: false,
+                id: None,
+                project_id: None,
+                application_id: None,
+                tool_id: None,
+                expires_at: None,
+                note: note.map(Into::into),
+                allowed_models,
+                key_alias: key_alias.map(Into::into),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    created.changes[0].id.clone()
+}
+
+/// 议题 #486 AC-1/AC-2：key.set_alias 设置、修改、清空（含仅空白归 null）、128 边界通过/129 拒绝、
+/// 控制字符逐字拒绝、密钥不存在报错、单列更新不见其他列、审计 diff 仅 key_alias、reload_required=false。
+#[tokio::test]
+async fn key_set_alias_updates_clears_validates_and_only_touches_alias_column() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    seed_pair(&keys, "org-486", "u-486").await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(display.key.key_alias && display.key.note);
+    let id = create_rich_key(
+        &registry,
+        &keys,
+        "c_alias_create",
+        "u-486",
+        Some("原备注"),
+        Some("原别名"),
+    )
+    .await;
+    let baseline = key_snapshot(&keys, &id).await;
+
+    // 设置别名：只动 key_alias，其余列、审计与重载口径不变
+    let set = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_alias_set",
+            vec![Op::KeySetAlias {
+                id: id.clone(),
+                key_alias: Some("新别名".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(set.ok, "{:?}", set.errors);
+    assert_eq!(set.exit_code, EXIT_OK);
+    assert!(!set.reload_required, "别名修改不需要重载");
+    assert!(no_plaintext(&set));
+    assert_eq!(
+        key_text(&keys, &id, "key_alias").await.as_deref(),
+        Some("新别名")
+    );
+    assert_eq!(
+        snapshot_without(key_snapshot(&keys, &id).await, "key_alias"),
+        snapshot_without(baseline.clone(), "key_alias"),
+        "单列更新不得改其他列"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_alias_set", "category").await,
+        "key"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_alias_set", "result").await,
+        "applied"
+    );
+    let diff = audit_diff_of(&audit_column(&registry, "c_alias_set", "changes_json").await);
+    assert_eq!(
+        diff,
+        serde_json::json!({ "key_alias": ["原别名", "新别名"] })
+    );
+    assert_eq!(
+        diff.as_object().unwrap().len(),
+        1,
+        "审计 diff 只含 key_alias"
+    );
+
+    // 再次修改：diff 从上一值到新值
+    let modified = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_alias_modify",
+            vec![Op::KeySetAlias {
+                id: id.clone(),
+                key_alias: Some("改后别名".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(modified.ok, "{:?}", modified.errors);
+    assert_eq!(
+        key_text(&keys, &id, "key_alias").await.as_deref(),
+        Some("改后别名")
+    );
+    assert_eq!(
+        audit_diff_of(&audit_column(&registry, "c_alias_modify", "changes_json").await),
+        serde_json::json!({ "key_alias": ["新别名", "改后别名"] })
+    );
+
+    // 128 个 Unicode 字符（中文/emoji）边界通过
+    for (index, boundary) in ["别".repeat(128), "😀".repeat(128)].into_iter().enumerate() {
+        let applied = apply_keys(
+            &registry,
+            &keys,
+            &change(
+                &format!("c_alias_128_{index}"),
+                vec![Op::KeySetAlias {
+                    id: id.clone(),
+                    key_alias: Some(boundary.clone()),
+                }],
+            ),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(applied.ok, "{:?}", applied.errors);
+        assert_eq!(
+            key_text(&keys, &id, "key_alias").await.as_deref(),
+            Some(boundary.as_str())
+        );
+    }
+
+    // 129 个字符：预览与应用都被拒、可读中文原因、零变化、被拒审计无 diff
+    let too_long = "别".repeat(129);
+    let (preview, _) = plan_keys(
+        &keys,
+        &change(
+            "c_alias_129_plan",
+            vec![Op::KeySetAlias {
+                id: id.clone(),
+                key_alias: Some(too_long.clone()),
+            }],
+        ),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!preview.ok);
+    assert_eq!(preview.exit_code, EXIT_INVALID);
+    assert!(
+        preview.errors.join("；").contains("密钥别名最长 128 字"),
+        "{:?}",
+        preview.errors
+    );
+    let before_reject = key_snapshot(&keys, &id).await;
+    let rejected = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_alias_129",
+            vec![Op::KeySetAlias {
+                id: id.clone(),
+                key_alias: Some(too_long),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!rejected.ok);
+    assert_eq!(rejected.exit_code, EXIT_INVALID);
+    assert!(rejected.errors.join("；").contains("密钥别名最长 128 字"));
+    assert_eq!(
+        key_snapshot(&keys, &id).await,
+        before_reject,
+        "超限拒绝零变化"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_alias_129", "result").await,
+        "rejected"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_alias_129", "category").await,
+        "key"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_alias_129", "changes_json").await,
+        "[]"
+    );
+
+    // 控制字符逐字拒绝（换行 / 制表 / 响铃），预览与应用都报可读中文原因且零变化
+    for (index, control) in ['\n', '\t', '\u{0007}'].into_iter().enumerate() {
+        let bad = format!("别名{control}尾");
+        let (bad_preview, _) = plan_keys(
+            &keys,
+            &change(
+                &format!("c_alias_ctrl_plan_{index}"),
+                vec![Op::KeySetAlias {
+                    id: id.clone(),
+                    key_alias: Some(bad.clone()),
+                }],
+            ),
+            display,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(!bad_preview.ok, "控制字符应被预览拒绝：{control:?}");
+        assert!(
+            bad_preview.errors.join("；").contains("控制字符"),
+            "{:?}",
+            bad_preview.errors
+        );
+        let bad_applied = apply_keys(
+            &registry,
+            &keys,
+            &change(
+                &format!("c_alias_ctrl_{index}"),
+                vec![Op::KeySetAlias {
+                    id: id.clone(),
+                    key_alias: Some(bad),
+                }],
+            ),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(!bad_applied.ok);
+        assert_eq!(bad_applied.exit_code, EXIT_INVALID);
+        assert!(bad_applied.errors.join("；").contains("控制字符"));
+        assert_eq!(key_snapshot(&keys, &id).await, before_reject);
+        assert_eq!(
+            audit_column(&registry, &format!("c_alias_ctrl_{index}"), "result").await,
+            "rejected"
+        );
+        assert_eq!(
+            audit_column(&registry, &format!("c_alias_ctrl_{index}"), "changes_json").await,
+            "[]"
+        );
+    }
+
+    // 仅空白按清空写 NULL；None 也是清空
+    let before_clear = key_snapshot(&keys, &id).await;
+    let current_alias = key_text(&keys, &id, "key_alias").await;
+    let cleared = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_alias_blank_clear",
+            vec![Op::KeySetAlias {
+                id: id.clone(),
+                key_alias: Some("   ".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    assert!(!cleared.reload_required);
+    assert!(no_plaintext(&cleared));
+    assert_eq!(
+        key_text(&keys, &id, "key_alias").await,
+        None,
+        "仅空白应清空为 NULL"
+    );
+    assert_eq!(
+        snapshot_without(key_snapshot(&keys, &id).await, "key_alias"),
+        snapshot_without(before_clear, "key_alias"),
+        "清空别名不得改其他列"
+    );
+    assert_eq!(
+        audit_diff_of(&audit_column(&registry, "c_alias_blank_clear", "changes_json").await),
+        serde_json::json!({ "key_alias": [current_alias, null] })
+    );
+
+    let set_again = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_alias_set_again",
+            vec![Op::KeySetAlias {
+                id: id.clone(),
+                key_alias: Some("待清空".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(set_again.ok, "{:?}", set_again.errors);
+    let none_cleared = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_alias_none_clear",
+            vec![Op::KeySetAlias {
+                id: id.clone(),
+                key_alias: None,
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(none_cleared.ok, "{:?}", none_cleared.errors);
+    assert_eq!(key_text(&keys, &id, "key_alias").await, None);
+    assert_eq!(
+        audit_diff_of(&audit_column(&registry, "c_alias_none_clear", "changes_json").await),
+        serde_json::json!({ "key_alias": ["待清空", null] })
+    );
+
+    // 密钥不存在：预览与应用都报「密钥不存在：id」，被拒审计无 diff，零变化
+    let (missing_plan, _) = plan_keys(
+        &keys,
+        &change(
+            "c_alias_missing_plan",
+            vec![Op::KeySetAlias {
+                id: "k-nope-486".into(),
+                key_alias: Some("x".into()),
+            }],
+        ),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!missing_plan.ok);
+    assert!(missing_plan
+        .errors
+        .join("；")
+        .contains("密钥不存在：k-nope-486"));
+    let missing = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_alias_missing",
+            vec![Op::KeySetAlias {
+                id: "k-nope-486".into(),
+                key_alias: Some("x".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!missing.ok);
+    assert_eq!(missing.exit_code, EXIT_INVALID);
+    assert!(missing.errors.join("；").contains("密钥不存在：k-nope-486"));
+    assert_eq!(count_keys(&keys).await, 1);
+    assert_eq!(
+        audit_column(&registry, "c_alias_missing", "result").await,
+        "rejected"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_alias_missing", "changes_json").await,
+        "[]"
+    );
+}
+
+/// 议题 #486 AC-2/AC-4：key.set_note 对等覆盖（256/257、控制字符、仅空白清空、单列更新、审计 diff 仅 note、
+/// 密钥不存在、reload_required=false），并回归既有 set_note 能力。
+#[tokio::test]
+async fn key_set_note_boundaries_control_chars_single_column_and_missing_key() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    seed_pair(&keys, "org-486", "u-486").await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let id = create_rich_key(
+        &registry,
+        &keys,
+        "c_note486_create",
+        "u-486",
+        Some("原备注"),
+        Some("原别名"),
+    )
+    .await;
+    let baseline = key_snapshot(&keys, &id).await;
+
+    // 256 个 Unicode 字符（中文/emoji）边界通过，只动 note
+    for (index, boundary) in ["备".repeat(MAX_NOTE_CHARS), "😀".repeat(MAX_NOTE_CHARS)]
+        .into_iter()
+        .enumerate()
+    {
+        let change_id = format!("c_note486_256_{index}");
+        let applied = apply_keys(
+            &registry,
+            &keys,
+            &change(
+                &change_id,
+                vec![Op::KeySetNote {
+                    id: id.clone(),
+                    note: Some(boundary.clone()),
+                }],
+            ),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(applied.ok, "{:?}", applied.errors);
+        assert!(!applied.reload_required);
+        assert!(no_plaintext(&applied));
+        assert_eq!(
+            key_text(&keys, &id, "note").await.as_deref(),
+            Some(boundary.as_str())
+        );
+        assert_eq!(
+            snapshot_without(key_snapshot(&keys, &id).await, "note"),
+            snapshot_without(baseline.clone(), "note"),
+            "单列更新不得改别名与其他配置"
+        );
+        assert_eq!(
+            audit_diff_of(&audit_column(&registry, &change_id, "changes_json").await)
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    // 257 个字符：预览与应用被拒，中文可读，零变化，被拒审计无 diff
+    let before_reject = key_snapshot(&keys, &id).await;
+    let too_long = "备".repeat(MAX_NOTE_CHARS + 1);
+    let (preview, _) = plan_keys(
+        &keys,
+        &change(
+            "c_note486_257_plan",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: Some(too_long.clone()),
+            }],
+        ),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!preview.ok);
+    assert_eq!(preview.exit_code, EXIT_INVALID);
+    assert!(
+        preview.errors.join("；").contains("备注最长 256 字"),
+        "{:?}",
+        preview.errors
+    );
+    let rejected = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_note486_257",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: Some(too_long),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!rejected.ok);
+    assert_eq!(rejected.exit_code, EXIT_INVALID);
+    assert!(rejected.errors.join("；").contains("备注最长 256 字"));
+    assert_eq!(key_snapshot(&keys, &id).await, before_reject);
+    assert_eq!(
+        audit_column(&registry, "c_note486_257", "result").await,
+        "rejected"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_note486_257", "changes_json").await,
+        "[]"
+    );
+
+    // 控制字符拒绝（备注与别名对等）
+    for (index, control) in ['\n', '\t', '\u{0007}'].into_iter().enumerate() {
+        let bad = format!("备注{control}尾");
+        let applied = apply_keys(
+            &registry,
+            &keys,
+            &change(
+                &format!("c_note486_ctrl_{index}"),
+                vec![Op::KeySetNote {
+                    id: id.clone(),
+                    note: Some(bad),
+                }],
+            ),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(!applied.ok, "控制字符应被拒绝：{control:?}");
+        assert_eq!(applied.exit_code, EXIT_INVALID);
+        assert!(
+            applied.errors.join("；").contains("控制字符"),
+            "{:?}",
+            applied.errors
+        );
+        assert_eq!(key_snapshot(&keys, &id).await, before_reject);
+        assert_eq!(
+            audit_column(&registry, &format!("c_note486_ctrl_{index}"), "result").await,
+            "rejected"
+        );
+    }
+
+    // 仅空白按清空写 NULL；diff 从上一值到 null
+    let current_note = key_text(&keys, &id, "note").await;
+    let cleared = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_note486_blank_clear",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: Some("   ".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    assert!(!cleared.reload_required);
+    assert_eq!(key_text(&keys, &id, "note").await, None);
+    assert_eq!(
+        snapshot_without(key_snapshot(&keys, &id).await, "note"),
+        snapshot_without(before_reject, "note"),
+        "清空备注不得改别名与其他配置"
+    );
+    let diff =
+        audit_diff_of(&audit_column(&registry, "c_note486_blank_clear", "changes_json").await);
+    assert_eq!(diff, serde_json::json!({ "note": [current_note, null] }));
+    assert_eq!(diff.as_object().unwrap().len(), 1);
+
+    // 密钥不存在报错且被拒审计无 diff
+    let missing = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_note486_missing",
+            vec![Op::KeySetNote {
+                id: "k-nope-486".into(),
+                note: Some("x".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!missing.ok);
+    assert_eq!(missing.exit_code, EXIT_INVALID);
+    assert!(missing.errors.join("；").contains("密钥不存在：k-nope-486"));
+    assert_eq!(count_keys(&keys).await, 1);
+    assert_eq!(
+        audit_column(&registry, "c_note486_missing", "result").await,
+        "rejected"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_note486_missing", "changes_json").await,
+        "[]"
+    );
+}
+
+/// 单列 UPDATE 语句形态：key.set_alias 只写 key_alias，key.set_note 只写 note。
+#[test]
+fn key_set_alias_and_note_sql_only_update_their_own_column() {
+    assert_eq!(
+        KEY_SET_ALIAS_SQL,
+        "UPDATE virtual_keys SET key_alias = ?1 WHERE id = ?2"
+    );
+    assert_eq!(
+        KEY_SET_NOTE_SQL,
+        "UPDATE virtual_keys SET note = ?1 WHERE id = ?2"
+    );
+    assert!(!KEY_SET_ALIAS_SQL.contains("note"));
+    assert!(!KEY_SET_NOTE_SQL.contains("key_alias"));
+}
+
+/// 议题 #486 AC-3：旧库缺可选列 key_alias / note 时对应 op 被拒（exit 2）并提示先运行
+/// `admin migrate --keys`，零落库、被拒审计无 diff；另一列与其他字段照常写入。
+#[tokio::test]
+async fn key_set_alias_and_note_missing_columns_rejected_with_migrate_hint_and_other_fields_work() {
+    // 缺 note 列（key_alias 在）：set_note 拒绝并提示迁移，set_alias 等照常
+    let registry = registry_pool().await;
+    let keys = keys_pool(&["key_alias"]).await;
+    seed_pair(&keys, "org-486", "u-486").await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(display.key.key_alias && !display.key.note);
+    let id = create_rich_key(&registry, &keys, "c_old_note_create", "u-486", None, None).await;
+    let before_alias = key_text(&keys, &id, "key_alias").await;
+
+    let (no_note_plan, _) = plan_keys(
+        &keys,
+        &change(
+            "c_old_note_plan",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: Some("新备注".into()),
+            }],
+        ),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!no_note_plan.ok);
+    assert_eq!(no_note_plan.exit_code, EXIT_INVALID);
+    let plan_text = no_note_plan.errors.join("；");
+    assert!(plan_text.contains("virtual_keys.note"), "{plan_text}");
+    assert!(plan_text.contains("admin migrate --keys"), "{plan_text}");
+    let audit_before = audit_rows(&registry).await;
+    let no_note = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_old_note",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: Some("新备注".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!no_note.ok);
+    assert_eq!(no_note.exit_code, EXIT_INVALID);
+    let text = no_note.errors.join("；");
+    assert!(text.contains("virtual_keys.note"), "{text}");
+    assert!(text.contains("admin migrate --keys"), "{text}");
+    assert_eq!(
+        key_text(&keys, &id, "key_alias").await,
+        before_alias,
+        "被拒零变化"
+    );
+    assert_eq!(
+        audit_rows(&registry).await,
+        audit_before + 1,
+        "只多一条被拒审计"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_old_note", "result").await,
+        "rejected"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_old_note", "changes_json").await,
+        "[]"
+    );
+
+    // 其他字段照常：别名写入不受缺 note 列影响
+    let alias_ok = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_old_note_alias_ok",
+            vec![Op::KeySetAlias {
+                id: id.clone(),
+                key_alias: Some("缺备注列仍可写别名".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(alias_ok.ok, "{:?}", alias_ok.errors);
+    assert_eq!(
+        key_text(&keys, &id, "key_alias").await.as_deref(),
+        Some("缺备注列仍可写别名")
+    );
+    assert_eq!(
+        audit_column(&registry, "c_old_note_alias_ok", "result").await,
+        "applied"
+    );
+
+    // 缺 key_alias 列（note 在）：set_alias 拒绝并提示迁移，set_note 与其他字段照常
+    let registry_alias = registry_pool().await;
+    let keys_no_alias = keys_pool(&["note"]).await;
+    seed_pair(&keys_no_alias, "org-486", "u-486").await;
+    let display_no_alias = DisplayColumns::detect_keys(&keys_no_alias).await;
+    assert!(display_no_alias.key.note && !display_no_alias.key.key_alias);
+    let id2 = create_rich_key(
+        &registry_alias,
+        &keys_no_alias,
+        "c_old_alias_create",
+        "u-486",
+        None,
+        None,
+    )
+    .await;
+    let before_note = key_text(&keys_no_alias, &id2, "note").await;
+
+    let (no_alias_plan, _) = plan_keys(
+        &keys_no_alias,
+        &change(
+            "c_old_alias_plan",
+            vec![Op::KeySetAlias {
+                id: id2.clone(),
+                key_alias: Some("新别名".into()),
+            }],
+        ),
+        display_no_alias,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!no_alias_plan.ok);
+    assert_eq!(no_alias_plan.exit_code, EXIT_INVALID);
+    let plan_alias_text = no_alias_plan.errors.join("；");
+    assert!(
+        plan_alias_text.contains("virtual_keys.key_alias"),
+        "{plan_alias_text}"
+    );
+    assert!(
+        plan_alias_text.contains("admin migrate --keys"),
+        "{plan_alias_text}"
+    );
+    let audit_alias_before = audit_rows(&registry_alias).await;
+    let no_alias = apply_keys(
+        &registry_alias,
+        &keys_no_alias,
+        &change(
+            "c_old_alias",
+            vec![Op::KeySetAlias {
+                id: id2.clone(),
+                key_alias: Some("新别名".into()),
+            }],
+        ),
+        display_no_alias,
+    )
+    .await
+    .unwrap();
+    assert!(!no_alias.ok);
+    assert_eq!(no_alias.exit_code, EXIT_INVALID);
+    let alias_text = no_alias.errors.join("；");
+    assert!(
+        alias_text.contains("virtual_keys.key_alias"),
+        "{alias_text}"
+    );
+    assert!(alias_text.contains("admin migrate --keys"), "{alias_text}");
+    assert_eq!(
+        key_text(&keys_no_alias, &id2, "note").await,
+        before_note,
+        "被拒零变化"
+    );
+    assert_eq!(audit_rows(&registry_alias).await, audit_alias_before + 1);
+    assert_eq!(
+        audit_column(&registry_alias, "c_old_alias", "result").await,
+        "rejected"
+    );
+    assert_eq!(
+        audit_column(&registry_alias, "c_old_alias", "changes_json").await,
+        "[]"
+    );
+
+    // 其他字段照常：备注写入不受缺 key_alias 列影响
+    let note_ok = apply_keys(
+        &registry_alias,
+        &keys_no_alias,
+        &change(
+            "c_old_alias_note_ok",
+            vec![Op::KeySetNote {
+                id: id2.clone(),
+                note: Some("缺别名列仍可写备注".into()),
+            }],
+        ),
+        display_no_alias,
+    )
+    .await
+    .unwrap();
+    assert!(note_ok.ok, "{:?}", note_ok.errors);
+    assert_eq!(
+        key_text(&keys_no_alias, &id2, "note").await.as_deref(),
+        Some("缺别名列仍可写备注")
+    );
+    assert_eq!(
+        audit_column(&registry_alias, "c_old_alias_note_ok", "result").await,
+        "applied"
+    );
+}
+
 /// 议题 #249 AC-2：有未完成的签发记录、密钥尚未生成 → 重试按首次签发写入一次，只给一次明文；
 /// 写入完成后再重试 → 按重放处理，不再给明文、不再签发第二把、审计不新增行。
 #[tokio::test]

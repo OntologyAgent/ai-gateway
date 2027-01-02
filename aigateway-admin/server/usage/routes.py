@@ -1209,6 +1209,18 @@ def _team_visibility_ok(scope, organization_id: str | None) -> bool:
     return scope_bindings_ok(scope, organization_id)
 
 
+def _visible_user_teams(scope, teams: list[dict], attribution_teams: dict[str, str | None]) -> list[dict]:
+    """用户团队成员关系按可见团队裁剪：团队不存在或所属组织不可见的一律不返回。"""
+    if scope.get("unrestricted"):
+        return teams
+    return [
+        team
+        for team in teams
+        if team["team_id"] in attribution_teams
+        and _team_visibility_ok(scope, attribution_teams[team["team_id"]])
+    ]
+
+
 def _load_user_bundle(main, conn):
     users = [
         dict(row)
@@ -1536,8 +1548,10 @@ async def users(
                 return resp
             raw_users, memberships, team_members, key_counts = _load_user_bundle(main, conn)
             visible_user_key_counts: dict[str, dict[str, int]] = {}
+            attribution_teams: dict[str, str | None] = {}
             if not scope.get("unrestricted"):
                 visible_user_key_counts = _visible_user_key_counts(main, scope, conn)
+                attribution_teams, _ = _attribution_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1550,7 +1564,7 @@ async def users(
         if not _user_visibility_ok(scope, [m["organization_id"] for m in raw_orgs]):
             continue
         orgs = _visible_orgs(scope, raw_orgs)
-        teams = team_members.get(user["id"], [])
+        teams = _visible_user_teams(scope, team_members.get(user["id"], []), attribution_teams)
         if org and not any(m["organization_id"] == org for m in orgs):
             continue
         if team and not any(m["team_id"] == team for m in teams):
@@ -1620,7 +1634,7 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
     orgs = _visible_orgs(scope, raw_orgs)
     for org in orgs:
         org["organization_name"] = org_names.get(org["organization_id"])
-    teams = team_members.get(user_id, [])
+    teams = _visible_user_teams(scope, team_members.get(user_id, []), attribution_teams)
     for team in teams:
         team["team_name"] = team_names.get(team["team_id"])
     visible_keys = []

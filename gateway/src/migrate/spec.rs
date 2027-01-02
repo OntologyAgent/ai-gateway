@@ -943,4 +943,20 @@ pub(crate) const USAGE: &[Migration] = &[
             },
         ],
     },
+    Migration {
+        version: 10,
+        name: "usage event key type and key project",
+        steps: &[
+            Step::AddColumn {
+                table: "usage_events",
+                column: "key_type",
+                ddl: "ALTER TABLE usage_events ADD COLUMN key_type TEXT",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "key_project_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN key_project_id TEXT",
+            },
+        ],
+    },
 ];

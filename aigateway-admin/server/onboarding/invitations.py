@@ -321,15 +321,6 @@ def _scope_for_ctx(main: Any, ctx: Any) -> dict[str, Any]:
     return scope if isinstance(scope, dict) else {"invalid": True}
 
 
-def _org_in_scope(main: Any, ctx: Any, org_id: str | None) -> bool:
-    scope = _scope_for_ctx(main, ctx)
-    if scope.get("unrestricted"):
-        return True
-    if scope.get("invalid") or not org_id:
-        return False
-    return bindings.can_see_org(scope, org_id)
-
-
 def _org_in_admin_scope(main: Any, ctx: Any, org_id: str | None) -> bool:
     if not org_id:
         return False
@@ -485,19 +476,24 @@ def authorize_team_invitation(
 ) -> dict[str, Any]:
     """校验团队邀请范围、团队管理员边界与邮箱目标资格。
 
-    - 平台超管/组织管理员：本范围启用团队，可邀请任意邮箱并补组织成员关系；
-    - 团队管理员（org_member/internal_member 且启用团队管理员）：仅可邀请已有账号
-      （挂组织的团队还要求该账号已是本组织成员），不能新增组织成员；
-    - 独立团队：平台超管任意邮箱；团队管理员仅已有账号。
+    - 平台超管，或对该团队所属组织有实际管理范围的组织管理员：本范围启用团队，
+      可邀请任意邮箱并补组织成员关系；
+    - 其余团队管理员（含无该组织管理范围的 org_admin 角色、org_member、
+      internal_member）：仅可邀请已有启用账号（挂组织的团队还要求该账号已是本组织
+      启用成员），不能新增组织成员，新邮箱/停用账号拒绝；
+    - 独立团队：平台超管任意邮箱；团队管理员仅已有启用账号，不补组织成员。
     """
     scope = _authorize_team_scope(main, ctx, team_id)
     role_value = _validate_team_role(role)
     normalized_email = _normalize_email(email)
     actor_role = scope["actor_role"]
     team = scope["team"]
-    allow_add_org_member = actor_role in ("platform_admin", "org_admin")
+    allow_add_org_member = actor_role == "platform_admin" or (
+        actor_role == "org_admin"
+        and _org_in_admin_scope(main, ctx, team["organization_id"])
+    )
     existing_account: dict[str, Any] | None = None
-    if actor_role in ("org_member", "internal_member"):
+    if not allow_add_org_member:
         account = _find_account_by_email(store, main, normalized_email)
         if account is None or account.get("status") == "disabled":
             raise _out_of_scope()
@@ -526,7 +522,7 @@ def _creator_can_add_org_member(
     if role == "platform_admin":
         return True
     if role == "org_admin":
-        return _org_in_scope(main, {"account_id": created_by}, org_id)
+        return _org_in_admin_scope(main, {"account_id": created_by}, org_id)
     return False
 
 

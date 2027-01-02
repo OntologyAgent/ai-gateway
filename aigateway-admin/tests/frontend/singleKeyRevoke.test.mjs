@@ -109,8 +109,8 @@ test("AC-1 列表行内吊销与确认卡影响面接线：目标标识/主体/�
     "吊销提示含立即认证失败、无需重载与不可恢复"
   );
   assert.ok(
-    diff.includes("这把密钥已经是吊销状态，这次不产生变化。"),
-    "重复吊销提示不产生变化"
+    diff.includes("已经是吊销状态，这次不产生变化"),
+    "重复吊销提示不产生变化（#251 逐项文案为「已经是吊销状态，这次不产生变化」）"
   );
 
   const keysPage = readSource("pages/Keys.tsx");
@@ -147,14 +147,14 @@ test("AC-1 列表行内吊销与确认卡影响面接线：目标标识/主体/�
   assert.equal(keyStatusTone.revoked, "off");
 
   const rows = [
-    { id: "k-active", enabled: true },
-    { id: "k-expired", enabled: true },
-    { id: "k-revoked", enabled: false },
+    { id: "k-active", status: "active", enabled: true },
+    { id: "k-expired", status: "expired", enabled: true },
+    { id: "k-revoked", status: "revoked", enabled: false },
   ];
   assert.deepEqual(
     revocableRows(rows, new Set(["k-active", "k-expired", "k-revoked"])).map((row) => row.id),
-    ["k-active", "k-expired"],
-    "已吊销行不可再选入批量吊销，过期密钥仍可吊销"
+    ["k-active"],
+    "批量只取启用中（#251 C-1）：已过期与已吊销都在批量忽略；单把过期仍可吊销见 AC-3 行内与详情入口断言"
   );
 });
 
@@ -227,15 +227,15 @@ test("AC-3 状态与可吊销性：已过期可吊销、已吊销显示已吊销
   assert.equal(keyStatusTone.revoked, "off");
 
   const rows = [
-    { id: "k-active", enabled: true },
-    { id: "k-expired", enabled: true },
-    { id: "k-revoked", enabled: false },
+    { id: "k-active", status: "active", enabled: true },
+    { id: "k-expired", status: "expired", enabled: true },
+    { id: "k-revoked", status: "revoked", enabled: false },
   ];
   const selected = new Set(["k-active", "k-expired", "k-revoked"]);
   assert.deepEqual(
     revocableRows(rows, selected).map((row) => row.id),
-    ["k-active", "k-expired"],
-    "已过期密钥允许吊销，已吊销行不再进入吊销操作"
+    ["k-active"],
+    "批量只取展示状态启用中（#251 C-1）：已过期与已吊销行都忽略；单把已过期仍可吊销由下方行内与详情入口断言保留"
   );
 
   const keysPage = readSource("pages/Keys.tsx");

@@ -515,6 +515,7 @@ export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
               .map(([field, pair]) => ({ field, before: Array.isArray(pair) ? pair[0] : undefined, after: Array.isArray(pair) ? pair[1] : undefined }))
           : [];
         const fields = changedFields(change.before, change.after, change.op);
+        const revokingRevoked = change.op === "key.revoke" && change.before?.enabled === false;
         return (
           <div key={change.op + change.id} className="rounded-ctl border border-border bg-white/70 px-3.5 py-3">
             <div className="mb-2 flex items-center gap-2">
@@ -565,6 +566,9 @@ export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
                 {fields.length === 0 ? <p className="text-[length:var(--text-section-title)] text-muted-foreground">内容与库里一致，不会产生改动。</p> : null}
               </dl>
             )}
+            {revokingRevoked ? (
+              <p className="mt-1.5 text-[length:var(--text-table)] text-faint">已经是吊销状态，这次不产生变化。</p>
+            ) : null}
           </div>
         );
       })}

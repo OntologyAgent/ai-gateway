@@ -28,13 +28,17 @@ test("selectedRows keeps original order and ignores stale ids", () => {
   assert.deepEqual(selectedRows(rows, new Set()), []);
 });
 
-test("revocableRows keeps enabled selected rows and MAX_BATCH_OPS is 50", () => {
+test("revocableRows keeps active-status selected rows and ignores enabled flag; MAX_BATCH_OPS is 50", () => {
+  // #251 C-1：批量只取展示状态「启用中」（status === "active"），不再按 enabled 过滤；
+  // 已过期密钥在批量忽略，单把过期仍可吊销由 singleKeyRevoke 的行内/详情入口断言保留。
   const rows = [
-    { id: "a", enabled: true },
-    { id: "b", enabled: false },
-    { id: "c", enabled: true },
+    { id: "a", status: "active", enabled: true },
+    { id: "b", status: "revoked", enabled: false },
+    { id: "c", status: "active", enabled: false },
+    { id: "d", status: "expired", enabled: true },
   ];
-  assert.deepEqual(revocableRows(rows, new Set(["a", "b", "c"])), [rows[0], rows[2]]);
+  assert.deepEqual(revocableRows(rows, new Set(["a", "b", "c", "d"])), [rows[0], rows[2]]);
   assert.deepEqual(revocableRows(rows, new Set(["b"])), []);
+  assert.deepEqual(revocableRows(rows, new Set(["d"])), [], "批量忽略已过期（#251 C-1）");
   assert.equal(MAX_BATCH_OPS, 50);
 });

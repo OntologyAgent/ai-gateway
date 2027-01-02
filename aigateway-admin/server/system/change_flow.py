@@ -448,9 +448,12 @@ def _scope_problem(
             team_id = target_team_id or (str(existing[0]["team_id"] or "") if existing else "")
             if team_id and team_id in admin_team_ids:
                 return None
-            admin = is_team_admin(team_id)
-            if admin is not True:
-                return admin
+            if is_upsert:
+                admin = is_team_admin(team_id)
+                if admin is not True:
+                    return admin
+            elif not (account_id and bindings_module.is_team_admin(main, account_id, team_id)):
+                return deny("只能操作所属组织下的项目。")
         return None
 
     for op in ops:

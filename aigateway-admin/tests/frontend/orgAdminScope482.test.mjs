@@ -444,12 +444,12 @@ test("AC-2 AC-4 密钥入口判定：平台超管/组织管理员范围或 manag
   assert.match(keysPage, /import\s*\{[^}]*canManageKey[^}]*\}\s*from\s*"@\/lib\/permissions"/);
   assert.match(keysPage, /import\s*\{[^}]*canIssueKeys[^}]*\}\s*from\s*"@\/lib\/permissions"/);
   assert.match(keysPage, /canIssueKeys\(permissions\)/, "顶部签发入口按可签发范围显隐");
-  assert.match(keysPage, /canManageKey\(permissions,\s*k\.organization_id\s*\|\|\s*k\.org_id,\s*k\.team_id\)/, "密钥行操作按密钥归属组织（organization_id 回退 org_id）/团队判定（#101 Q6）");
-  assert.match(keysPage, /canManageKey\(permissions,\s*row\.organization_id\s*\|\|\s*row\.org_id,\s*row\.team_id\)/, "批量吊销只对可管理密钥生效（#101 Q6 组织回退）");
+  assert.match(keysPage, /canManageKey\(permissions,\s*k\.organization_id\s*\|\|\s*k\.org_id,\s*k\.team_id\)/, "密钥行操作按密钥归属组织（organization_id 回退 org_id）/团队判定（#251 D-1）");
+  assert.match(keysPage, /canManageKey\(permissions,\s*row\.organization_id\s*\|\|\s*row\.org_id,\s*row\.team_id\)/, "批量吊销只对可管理密钥生效（#251 D-1 组织回退）");
 
   const keyDetail = readSource("pages/KeyDetail.tsx");
   assert.match(keyDetail, /import\s*\{[^}]*canManageKey[^}]*\}\s*from\s*"@\/lib\/permissions"/);
-  assert.match(keyDetail, /const canWrite = can\("key\.write"\)\s*&&\s*canManageKey\(permissions,\s*key\.organization_id\s*\|\|\s*key\.org_id,\s*key\.team_id\)/, "密钥详情写入口按密钥归属判定（#101 Q6 组织回退）");
+  assert.match(keyDetail, /const canWrite = can\("key\.write"\)\s*&&\s*canManageKey\(permissions,\s*key\.organization_id\s*\|\|\s*key\.org_id,\s*key\.team_id\)/, "密钥详情写入口按密钥归属判定（#251 D-1 组织回退）");
   assert.match(keyDetail, /\{canWrite \? \(/, "详情写入口仍统一按 canWrite 显隐");
 
   const projectDetail = readSource("pages/ProjectDetail.tsx");
@@ -934,7 +934,7 @@ test("AC-2 AC-4 嵌套 enabled 数值 1/0 回归：写范围推导与团队管�
   assert.match(keysPage, /const canWrite = can\("key\.write"\) && canIssueKeys\(permissions\)/, "Keys 顶部签发入口门控");
   assert.match(keysPage, /\{canWrite \? \(\s*<>[\s\S]{0,720}?签发 Key/, "Keys 顶部签发 Key 入口受门控");
   const keyRowGate = keysPage.indexOf('const canWrite = can("key.write") && canManageKey(permissions, k.organization_id || k.org_id, k.team_id);');
-  assert.ok(keyRowGate >= 0, "Keys 行内写入口按密钥归属门控");
+  assert.ok(keyRowGate >= 0, "Keys 行内写入口按密钥归属门控（organization_id 回退 org_id，#251 D-1）");
   const keyRowBlock = keysPage.slice(keyRowGate, keysPage.indexOf("</TableRow>", keyRowGate));
   assert.match(keyRowBlock, /\{canWrite \? \(\s*<Button[\s\S]{0,600}?吊销/, "Keys 行内吊销入口受密钥归属门控");
 
@@ -1078,7 +1078,7 @@ test("AC-2 AC-4 D-1 回归：internal_member 团队管理员真实 actions（无
   assert.match(
     keysPage,
     /const canWrite = can\("key\.write"\) && canManageKey\(permissions, k\.organization_id \|\| k\.org_id, k\.team_id\);/,
-    "Keys 行内写入口保留 key.write 与归属判定"
+    "Keys 行内写入口保留 key.write 与归属判定（organization_id 回退 org_id，#251 D-1）"
   );
 
   // 4) 负向：普通成员、成员非管理员/停用、其他账号、停用团队（enabled 0/false）、跨团队、缺账号编号都不放行，
